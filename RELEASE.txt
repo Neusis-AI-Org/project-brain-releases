@@ -1,12 +1,12 @@
 Project Brain public release assets
 
-Version: v0.0.1-test.71
+Version: v0.1.0
 Images:
-  ghcr.io/neusis-ai-org/project-brain-web:v0.0.1-test.71
-  ghcr.io/neusis-ai-org/project-brain-worker:v0.0.1-test.71
-  ghcr.io/neusis-ai-org/project-brain-migrate:v0.0.1-test.71
-  ghcr.io/neusis-ai-org/project-brain-graphify-sidecar:v0.0.1-test.71
-  ghcr.io/neusis-ai-org/project-brain-graphify-egress-proxy:v0.0.1-test.71
+  ghcr.io/neusis-ai-org/project-brain-web:v0.1.0
+  ghcr.io/neusis-ai-org/project-brain-worker:v0.1.0
+  ghcr.io/neusis-ai-org/project-brain-migrate:v0.1.0
+  ghcr.io/neusis-ai-org/project-brain-graphify-sidecar:v0.1.0
+  ghcr.io/neusis-ai-org/project-brain-graphify-egress-proxy:v0.1.0
 
 The source repository is private. This public repository contains only
 installer assets and operator documentation.

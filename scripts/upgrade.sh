@@ -92,7 +92,7 @@ if [ "${COSIGN_VERIFY:-false}" = "true" ]; then
     OWNER_REPO="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
     for image in web worker migrate graphify-sidecar graphify-egress-proxy; do
       cosign verify \
-        --certificate-identity-regexp "^https://github.com/${OWNER_REPO}/.github/workflows/release\\.yml@" \
+        --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         "$REGISTRY/project-brain-$image:$NEW_TAG" >/dev/null
       echo "    ok: $REGISTRY/project-brain-$image:$NEW_TAG"

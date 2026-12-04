@@ -7,7 +7,7 @@ description: Roll Project Brain forward to a new release safely.
 
 # Upgrade Project Brain
 
-Project Brain uses immutable image tags. To upgrade, set `IMAGE_TAG` to the new version and restart the stack.
+Each Project Brain release has its own image tag. To upgrade, set `IMAGE_TAG` to the new version and restart the stack.
 
 Use the upgrade script in production. It takes a database snapshot, updates the image tag, runs migrations, restarts services, and checks readiness.
 
