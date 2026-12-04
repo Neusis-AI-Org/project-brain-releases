@@ -333,6 +333,14 @@ services:
       # WAL, close). Otherwise Next's handler exits first and the WAL keeps its
       # largest size. Any value enables it; remove the key to disable.
       NEXT_MANUAL_SIG_HANDLE: '1'
+      # The Codex client version the router reports to the ChatGPT backend when
+      # the caller sends none (every agent except Codex CLI, and PB's own calls).
+      # The backend refuses newer models to older versions: gpt-6.2-* need
+      # 0.166.0, and 3.8.51's own default, 0.156.1, is refused for gpt-6.1-* and
+      # gpt-6.2-*. Set CODEX_CLIENT_VERSION in .env to change it; this value wins
+      # over one kept in the router's data volume. Use a plain x.y.z: the router
+      # ignores anything else and falls back to 0.156.1.
+      CODEX_CLIENT_VERSION: ${CODEX_CLIENT_VERSION:-0.173.0}
     # graphify_internal as well as the default network: the graphify sidecar
     # lives only on that internal network and now resolves its model through
     # the router (see its NO_PROXY entry).
