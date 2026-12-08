@@ -56,7 +56,8 @@ ask_secret() {
   local prompt="$1" var
   while [ -z "${var:-}" ]; do
     read -r -s -p "$prompt: " var
-    echo
+    # The terminal's newline goes to stderr: stdout is the captured value.
+    echo >&2
   done
   echo "$var"
 }
@@ -189,6 +190,7 @@ BACKUP_KEEP_DAYS=7
 BACKUP_KEEP_WEEKS=4
 BACKUP_KEEP_MONTHS=6
 WORKSPACE_BACKUP_RETENTION_DAYS=14
+ROUTER_BACKUP_KEEP_DAYS=14
 
 # --- Release / image tags -----------------------------------------------
 IMAGE_REGISTRY=$IMAGE_REGISTRY
@@ -202,7 +204,7 @@ COSIGN_VERIFY=false
 EOF
 chmod 600 .env
 
-mkdir -p backups/postgres backups/workspace
+mkdir -p backups/postgres backups/workspace backups/omniroute
 chmod 700 backups
 
 # --- Compose up ---------------------------------------------------------

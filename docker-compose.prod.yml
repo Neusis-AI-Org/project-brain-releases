@@ -7,6 +7,7 @@
 #                     plain-HTTP nginx that used to live in the base file.
 #   - postgres-backup Daily logical pg_dump → ./backups/, with retention.
 #   - workspace-backup Daily snapshot of the graphify workspace volume.
+#   - router-backup   Daily online copy of the router volume → ./backups/omniroute.
 #   - web/worker      Restart policies hardened, port 3000 bound to loopback
 #                     only (Caddy reaches it over the compose network).
 #   - graphify        Direct Graphify sidecar plus allowlist egress proxy.
@@ -23,6 +24,7 @@
 #   BACKUP_KEEP_WEEKS   default 4
 #   BACKUP_KEEP_MONTHS  default 6
 #   WORKSPACE_BACKUP_RETENTION_DAYS  default 14
+#   ROUTER_BACKUP_KEEP_DAYS          default 14
 
 services:
   caddy:
@@ -115,6 +117,49 @@ services:
     mem_limit: 256m
     mem_reservation: 64m
     cpus: 0.25
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '5'
+
+  router-backup:
+    # Nightly online copy of the router volume into ./backups/omniroute, see
+    # scripts/router-backup/. A read-only VACUUM INTO, so the router keeps
+    # running. Same image as the router in docker-compose.yml (keep the tags in
+    # step), so the same SQLite build. Runs as root only to hand each archive to
+    # the owner of ./backups/; the database is read as the volume's owner.
+    image: diegosouzapw/omniroute:3.8.51
+    user: root
+    entrypoint: ['node', '/opt/router-backup/router-backup.mjs']
+    environment:
+      # UTC. Refused inside 01:45-02:30, around the router's 02:00 vacuum.
+      ROUTER_BACKUP_AT: '03:30'
+      ROUTER_BACKUP_KEEP_DAYS: ${ROUTER_BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - omniroute_data:/app/data
+      - ./backups/omniroute:/backups
+      # The directory rather than the file, as for omniroute-maint.
+      - ./scripts/router-backup:/opt/router-backup:ro
+    cap_drop: [ALL]
+    # Read the copy and write ./backups/omniroute (DAC_OVERRIDE), hand files to
+    # their owners (CHOWN), and run the copy as the volume's owner (SETUID, SETGID).
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # Unhealthy once the newest archive is over 26 hours old. The start period
+      # covers the first run on a new install, which waits for the router.
+      test: ['CMD', 'node', '/opt/router-backup/router-backup.mjs', '--health']
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 45m
+    restart: unless-stopped
+    pids_limit: 64
+    mem_limit: 256m
+    mem_reservation: 32m
+    cpus: 0.5
     logging:
       driver: json-file
       options:

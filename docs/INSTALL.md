@@ -65,6 +65,7 @@ The installer creates:
 - `caddy` for TLS termination and automatic Let's Encrypt certificates
 - `postgres-backup` for daily database backups in `./backups/postgres/`
 - `workspace-backup` for nightly workspace backups in `./backups/workspace/`
+- `router-backup` for nightly router volume backups in `./backups/omniroute/`
 - A super-admin account, promoted on first sign-in
 
 The default `KMS_PROVIDER=local` keeps secrets in `.env` and encrypts stored credentials with `BRAIN_MASTER_KEY`. For a "no plaintext keys" deployment on AWS — KMS envelope encryption for credentials, a non-exportable KMS signing key for the GitHub App, and `<NAME>_FILE` secret injection from AWS Secrets Manager / Vault — set `KMS_PROVIDER=aws` and follow [the AWS KMS section in the security model](security.md#aws-kms-mode-no-plaintext-keys).

@@ -296,6 +296,7 @@ services:
     # using ROUTER_ADMIN_TOKEN (created once in the OmniRoute dashboard after
     # first boot — see docs/router.md). In prod, Caddy publishes it at
     # https://${ROUTER_DOMAIN} so agents on developer machines can reach it.
+    # router-backup in docker-compose.prod.yml repeats this image: keep the tags in step.
     image: &omniroute-image diegosouzapw/omniroute:3.8.51
     environment:
       NODE_ENV: production

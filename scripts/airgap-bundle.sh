@@ -55,10 +55,12 @@ docker save -o "$STAGE/images.tar" "${IMAGES[@]}"
 
 echo "==> [3/4] Staging compose + scripts + docs"
 cp docker-compose.yml docker-compose.prod.yml Caddyfile .env.example "$STAGE/"
-mkdir -p "$STAGE/scripts/omniroute-maint" "$STAGE/docker"
+mkdir -p "$STAGE/scripts/omniroute-maint" "$STAGE/scripts/router-backup" "$STAGE/docker"
 cp scripts/install.sh scripts/upgrade.sh scripts/restore.sh "$STAGE/scripts/"
 # docker-compose.yml mounts this directory into omniroute-maint.
 cp scripts/omniroute-maint/omniroute-maint.mjs "$STAGE/scripts/omniroute-maint/"
+# docker-compose.prod.yml mounts this directory into router-backup.
+cp scripts/router-backup/router-backup.mjs "$STAGE/scripts/router-backup/"
 chmod +x "$STAGE/scripts/"*.sh
 # Copy the docs the customer will actually need on the air-gapped host.
 for doc in INSTALL.md UPGRADE.md BACKUP.md; do
@@ -81,6 +83,7 @@ Contents:
   scripts/upgrade.sh     upgrade flow
   scripts/restore.sh     restore from backup
   scripts/omniroute-maint/ router volume housekeeping
+  scripts/router-backup/ nightly router volume backup
 
 Air-gapped install:
   1. Transfer this directory to the target host.

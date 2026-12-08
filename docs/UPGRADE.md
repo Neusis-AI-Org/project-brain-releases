@@ -56,6 +56,12 @@ The script does not restart the router (`omniroute`) or start new router service
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d omniroute omniroute-maint
 ```
 
+## If the script stops while reading `.env`
+
+`install.sh` from v0.1.0 or earlier wrote the LLM API key on its own line in `.env`, below an empty `GOOGLE_GENERATIVE_AI_API_KEY=`, `ANTHROPIC_API_KEY=` or `OPENAI_API_KEY=` line. On such an install, web and worker run without the key, and `upgrade.sh` stops with `command not found` before it changes anything.
+
+Move the key back onto its line, for example `OPENAI_API_KEY=<your key>`, with no line of its own left behind, then run the upgrade again. The upgrade recreates web and worker, so they get the key.
+
 ## Enable image signature verification
 
 Signature verification is recommended for production.
