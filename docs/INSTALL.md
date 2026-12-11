@@ -97,10 +97,45 @@ To configure Microsoft Entra ID:
    AUTH_ALLOWED_EMAIL_DOMAINS=acme.com
    ```
 
-   `AUTH_AZURE_AD_TENANT_ID` may be a directory (tenant) ID, or `common` to
-   accept any Microsoft account (work, school, or personal). `common` requires
+   `AUTH_AZURE_AD_TENANT_ID` may be a directory (tenant) ID, `organizations`
+   to accept any work or school account, or `common` to accept any Microsoft
+   account (work, school, or personal). `organizations` and `common` require
    the app registration's _Supported account types_ to be multi-tenant —
    otherwise sign-in fails with `AADSTS50194`.
+
+   With `common` or `organizations`, any Entra tenant can issue a sign-in
+   token for the app, and the allow-lists below, `INITIAL_SUPER_ADMIN_EMAIL`
+   and project invitations all go by the token's `email` claim. A
+   multi-tenant app with a domain or address allow-list should also set
+   `AUTH_AZURE_AD_ALLOWED_TENANTS` to the tenants allowed to sign in:
+
+   ```env
+   AUTH_AZURE_AD_TENANT_ID=organizations
+   AUTH_AZURE_AD_ALLOWED_TENANTS=<tenant-id>,<tenant-id>
+   AUTH_ALLOWED_EMAIL_DOMAINS=acme.com
+   ```
+
+   It is a comma-separated list of tenant ids. When it is set, a Microsoft
+   sign-in whose id token `tid` (tenant id) is missing or not in the list is
+   rejected before the email checks, and the web service logs a warning with
+   the `tid`. Google sign-in is not affected. When the app is multi-tenant
+   and the list is empty, the web service logs a warning at start-up that it
+   trusts the email claim alone.
+
+   A tenant's id is the GUID in the `issuer` field of
+   `https://login.microsoftonline.com/<domain>/v2.0/.well-known/openid-configuration`,
+   where `<domain>` is a domain verified in that tenant (for example
+   `acme.com`).
+
+   Personal Microsoft accounts (`outlook.com`, `hotmail.com`, `live.com`)
+   sign in from the consumers tenant, `9188040d-6c67-4c5b-b112-36a304b66dad`.
+   With `common` and the list set, a personal account such as
+   `bob@outlook.com` in the example below is rejected unless that id is on
+   the list. `organizations` does not admit personal accounts at all.
+
+   Sessions are JWTs, so setting or tightening the list does not end sessions
+   already issued; they last until they expire. To end them early, rotate
+   `AUTH_SECRET` (everyone signs in again) or deactivate the users.
 
    Two allow-lists gate who may sign in, and a user passes if they match
    **either**:
@@ -120,7 +155,8 @@ To configure Microsoft Entra ID:
 
    Leaving **both** empty accepts any email the IdP admits. With a
    single-tenant app that is just your own directory; with `common` it is
-   every Microsoft account on the internet.
+   every Microsoft account on the internet, unless
+   `AUTH_AZURE_AD_ALLOWED_TENANTS` limits it to the listed tenants.
 
 5. Restart the web service:
 

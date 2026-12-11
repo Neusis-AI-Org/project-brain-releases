@@ -9,7 +9,7 @@ description: Roll Project Brain forward to a new release safely.
 
 Each Project Brain release has its own image tag. To upgrade, set `IMAGE_TAG` to the new version and restart the stack.
 
-Use the upgrade script in production. It takes a database snapshot, updates the image tag, runs migrations, restarts services, and checks readiness.
+Use the upgrade script in production. It takes a database snapshot, updates the image tag, stops the worker, runs migrations, restarts services, checks readiness, and starts the nightly router backup.
 
 Run upgrades from the public release checkout:
 
@@ -38,23 +38,44 @@ Replace `v1.5.0` with the version you want to install.
 
    ```env
    IMAGE_TAG=v1.5.0
+   APP_VERSION=v1.5.0
    ```
+
+   `/api/health` reports `APP_VERSION` as the running version.
 
 3. Verifies image signatures if `COSIGN_VERIFY=true` and `cosign` is installed.
 4. Pulls `migrate`, `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy` at the new tag.
-5. Runs the one-shot `migrate` service.
-6. Starts `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy`.
-7. Polls `/api/health` for up to two minutes.
+5. Stops `worker`, which first finishes its active jobs, for up to 15 minutes. See [Jobs running during an upgrade](#jobs-running-during-an-upgrade).
+6. Runs the one-shot `migrate` service. If it fails, the script starts the previous worker again and exits non-zero. If it is interrupted, or the `migrate` container may still be running when Compose exits, the script leaves the worker stopped (see below).
+7. Starts `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy`.
+8. Polls `/api/health` for up to two minutes.
+9. Starts or restarts the nightly router backup, `router-backup`, when the Compose files define it (the production overlay does), and creates `./backups/omniroute` (mode 700) first if it is missing. If this step fails, the script prints a warning and the upgrade still succeeds.
 
 The upgrade is healthy when `/api/health` returns `readiness=true`.
 
 If readiness fails, the script exits non-zero and prints inspection commands.
 
-The script does not restart the router (`omniroute`) or start new router services. To apply router changes from a release, such as the `omniroute-maint` service, run this once afterwards:
+Apart from `router-backup`, the script does not restart the router (`omniroute`) or start new router services. To apply router changes from a release, such as the `omniroute-maint` service, run this once afterwards:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d omniroute omniroute-maint
 ```
+
+## Jobs running during an upgrade
+
+The script stops `worker` before the migrations, so the old worker cannot write while they run. When it stops, the worker takes no new jobs and waits for its active ones, such as a source sync or a graph build. The script gives it up to 900 seconds (15 minutes).
+
+A job still running after that is cut short, and the new worker runs it again after the upgrade. A cut graph build stays listed as running until it is marked failed, up to 35 minutes after it started with the default graph build timeout, and **Rebuild** reports a build already running until then. A graph build of a large project can take longer than 15 minutes. To keep it from being cut, upgrade when no build is running, or give the worker more time:
+
+```bash
+WORKER_STOP_TIMEOUT=3600 ./scripts/upgrade.sh v1.5.0
+```
+
+Syncs and graph builds that come due while the worker is stopped wait in the queue and run once the new worker starts.
+
+If the script ends after it has stopped the worker, from an error, Ctrl-C or a dropped SSH session, it prints the command that brings the worker back.
+
+If it is interrupted during the migrations, or Compose exits while the `migrate` container may still be running, the script does not start the previous worker, because the migrations may still be applying. Wait until `docker compose ps -a --status running migrate` (with the same `-f` files) lists nothing, then run the upgrade again.
 
 ## If the script stops while reading `.env`
 
@@ -95,7 +116,7 @@ Use one of these paths:
 To restore from the pre-upgrade snapshot:
 
 ```bash
-sed -i 's|^IMAGE_TAG=.*|IMAGE_TAG=v1.4.2|' .env
+sed -i -e 's|^IMAGE_TAG=.*|IMAGE_TAG=v1.4.2|' -e 's|^APP_VERSION=.*|APP_VERSION=v1.4.2|' .env
 ./scripts/restore.sh ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz
 ```
 

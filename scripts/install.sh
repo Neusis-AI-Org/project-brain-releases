@@ -156,6 +156,9 @@ INITIAL_SUPER_ADMIN_EMAIL=$SUPER_ADMIN_EMAIL
 AUTH_AZURE_AD_TENANT_ID=
 AUTH_AZURE_AD_CLIENT_ID=
 AUTH_AZURE_AD_CLIENT_SECRET=
+# Comma-separated Entra tenant ids allowed to sign in. Set this when
+# AUTH_AZURE_AD_TENANT_ID is common or organizations (see docs/INSTALL.md).
+AUTH_AZURE_AD_ALLOWED_TENANTS=
 
 # Google OIDC, for users with no account in your Entra tenant. Both empty =
 # the Google button is hidden. Google has no tenant scope, so it authenticates
