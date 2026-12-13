@@ -55,11 +55,18 @@ The upgrade is healthy when `/api/health` returns `readiness=true`.
 
 If readiness fails, the script exits non-zero and prints inspection commands.
 
-Apart from `router-backup`, the script does not restart the router (`omniroute`) or start new router services. To apply router changes from a release, such as the `omniroute-maint` service, run this once afterwards:
+Apart from `router-backup`, the script does not restart the router (`omniroute`) or start new router services. To apply router changes from a release, such as a new router image or the `omniroute-maint` service, run this once afterwards:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d omniroute omniroute-maint
 ```
+
+A new router image goes live only through that command, so read the release notes first when a release changes the router image. Neither the script nor the command takes a copy of the router volume. The move from router 3.8.51 to 3.8.55 cannot be undone by switching the image back: the new router encrypts its stored router keys in place, and the old one then cannot reveal them. Do the following before you run the command for that release:
+
+- Check that the disk has free space of at least twice the size of the router's `storage.sqlite`. At its first start the new router writes a full copy of the database into `db_backups/` on the router volume, and it does not start if it cannot.
+- Stop `omniroute` and copy the whole `omniroute_data` volume, `server.env` included. That copy is the only way back: put the old image back and restore the copy ([Restore the router volume](BACKUP.md#restore-the-router-volume)). Router keys created after the upgrade stop working on a restore, and so may Codex logins the router refreshed since.
+- Allow a few minutes for the first start on a large database.
+- If you keep the router's request log for longer than 7 days, set `retention.callLogs` explicitly first. 3.8.55 treats a stored value of exactly 90 as unset and then keeps 7 days.
 
 ## Jobs running during an upgrade
 

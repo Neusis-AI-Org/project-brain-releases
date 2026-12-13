@@ -289,15 +289,20 @@ services:
         max-file: '5'
 
   omniroute:
-    # OmniRoute LLM gateway sidecar (https://github.com/diegosouzapw/OmniRoute).
-    # Additive routing path for coding agents (neusis-code etc.) — PB's own LLM
-    # calls and the external litellm-proxy deployment are unaffected. PB's web
-    # app mints per-user gateway keys against its /api/v1/registered-keys API
-    # using ROUTER_ADMIN_TOKEN (created once in the OmniRoute dashboard after
-    # first boot — see docs/router.md). In prod, Caddy publishes it at
-    # https://${ROUTER_DOMAIN} so agents on developer machines can reach it.
-    # router-backup in docker-compose.prod.yml repeats this image: keep the tags in step.
-    image: &omniroute-image diegosouzapw/omniroute:3.8.51
+    # OmniRoute LLM gateway sidecar (https://github.com/cheaper-inference/OmniRoute).
+    # The routing path for coding agents (neusis-code etc.) and for PB's own LLM
+    # calls: web and worker reach it at ROUTER_INTERNAL_URL (omniroute:20128),
+    # and graphify resolves its model through it. The external litellm-proxy
+    # deployment is unaffected. PB's web app mints per-user gateway keys with a
+    # management key it creates when the router is connected on /admin/router
+    # (ROUTER_ADMIN_TOKEN is an optional override, see docs/router.md). In prod,
+    # Caddy publishes it at https://${ROUTER_DOMAIN} so agents on developer
+    # machines can reach it.
+    # The upstream's official image, pinned by tag. router-backup in
+    # docker-compose.prod.yml repeats this reference: keep the two in step (the
+    # omniroute-maint workflow checks it). The upgrade from 3.8.51 is one-way:
+    # see docs/router.md before changing the tag.
+    image: &omniroute-image cheaperinference/omniroute:3.8.55
     environment:
       NODE_ENV: production
       PORT: '20128'
@@ -317,13 +322,12 @@ services:
       # of 1 silently serialized graphify's parallel semantic chunks — every
       # ~80k-token chunk is a ~320KB body. Sized to GRAPHIFY_MAX_CONCURRENCY.
       OMNIROUTE_CHAT_MAX_HEAVY_IN_FLIGHT: '10'
-      # Pre-seeds the management password on a fresh volume. Since 3.8.51 the
-      # router refuses a first password from a non-loopback caller (PB's web
-      # container) unless it carries a one-time token printed to this log, so
-      # PB onboards by adopting this password instead (it reads the same
-      # ROUTER_INITIAL_PASSWORD through env_file). Ignored once the router has
-      # a stored password, so it changes nothing on an initialized router.
-      # Empty means unset.
+      # Pre-seeds the management password on a fresh volume. The router refuses
+      # a first password from a non-loopback caller (PB's web container) unless
+      # it carries a one-time token printed to this log, so PB onboards by
+      # adopting this password instead (it reads the same ROUTER_INITIAL_PASSWORD
+      # through env_file). Ignored once the router has a stored password, so it
+      # changes nothing on an initialized router. Empty means unset.
       INITIAL_PASSWORD: ${ROUTER_INITIAL_PASSWORD:-}
       # Log to stdout only (docker logs, capped below). The file logger keeps
       # writing to a renamed file after its first rotation, and nothing caps
@@ -332,15 +336,20 @@ services:
       APP_LOG_TO_FILE: &omniroute-app-log-to-file 'false'
       # Lets OmniRoute's own shutdown run on SIGTERM (drain, truncate the SQLite
       # WAL, close). Otherwise Next's handler exits first and the WAL keeps its
-      # largest size. Any value enables it; remove the key to disable.
+      # largest size. 3.8.55's own server sets it when it is empty or unset
+      # (scripts/dev/standalone-server-ws.mjs:71-72), so this line only makes
+      # it explicit; removing it does not turn it off.
       NEXT_MANUAL_SIG_HANDLE: '1'
       # The Codex client version the router reports to the ChatGPT backend when
       # the caller sends none (every agent except Codex CLI, and PB's own calls).
       # The backend refuses newer models to older versions: gpt-6.2-* need
-      # 0.166.0, and 3.8.51's own default, 0.156.1, is refused for gpt-6.1-* and
-      # gpt-6.2-*. Set CODEX_CLIENT_VERSION in .env to change it; this value wins
-      # over one kept in the router's data volume. Use a plain x.y.z: the router
-      # ignores anything else and falls back to 0.156.1.
+      # 0.166.0, and 3.8.55's own default, 0.165.0, is too old for them (3.8.51's
+      # 0.156.1 was refused for gpt-6.1-* too). Set CODEX_CLIENT_VERSION in .env
+      # to change it. A version set in the router dashboard is kept in the data
+      # volume and wins over this value; this value wins over a newer version the
+      # router finds on its own. Use a plain x.y.z: the router drops a value
+      # that is not 1 to 32 letters, digits, dots, underscores or hyphens and
+      # then uses 0.165.0 or that newer version.
       CODEX_CLIENT_VERSION: ${CODEX_CLIENT_VERSION:-0.173.0}
     # graphify_internal as well as the default network: the graphify sidecar
     # lives only on that internal network and now resolves its model through

@@ -247,7 +247,7 @@ Upgrading from a release that configured LLM providers through `.env` and `platf
 
 ## LLM Router sidecar
 
-The stack includes an [OmniRoute](https://github.com/diegosouzapw/OmniRoute) LLM gateway sidecar. It carries both Project Brain's own LLM calls (above) and any coding agents (neusis-code, Claude Code, …) you connect with API keys minted from the **/admin/router** tab. It is independent of any external LiteLLM deployment.
+The stack includes an [OmniRoute](https://github.com/cheaper-inference/OmniRoute) LLM gateway sidecar. It carries both Project Brain's own LLM calls (above) and any coding agents (neusis-code, Claude Code, …) you connect with API keys minted from the **/admin/router** tab. It is independent of any external LiteLLM deployment.
 
 To let agents on other machines reach it, add a DNS A record for a router hostname and set in `.env`:
 

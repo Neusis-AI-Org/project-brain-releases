@@ -103,6 +103,13 @@ export function cutoffs(nowMs, ledgerDays, counterHours) {
   return { ledgerIso: new Date(ledger).toISOString(), counterMs: nowMs - counterHours * HOUR };
 }
 
+// The router's copy before a migration pass: db_state-<64 hex sha256>_pre-migration.sqlite
+// on 3.8.55 (src/lib/db/migrationRunner/preMigrationBackup.ts:272), a VACUUM INTO
+// file in rollback-journal mode. Older routers put a timestamp where the hash is.
+// Where the filesystem cannot hard-link, 3.8.55 publishes the copy as a
+// <name>.snapshot directory instead (same file, :89-107); this script leaves
+// those alone, as it does any directory, and the router's own prune (20 copies)
+// bounds them.
 const isPreMigration = (name) => name.endsWith('_pre-migration.sqlite');
 // A backup is X.sqlite plus its -wal/-shm/-journal files, as the router groups them.
 const familyOf = (name) => name.replace(/-(wal|shm|journal)$/, '');

@@ -57,10 +57,14 @@ const MAX_GAP_MS = HEALTHY_FOR_MS - MAX_RUN_MS;
 // run shortly before it makes no second archive that night. The next day's
 // slot is then at most MAX_GAP_MS after that archive.
 const MIN_GAP_MS = MAX_GAP_MS - DAY;
-// The volume's encryption key. The router writes it on its first start, before
-// it creates the database, unless its environment supplies the key, which PB's
-// compose files do not. An archive without it cannot restore the provider
-// credentials, so a run that finds it missing or cannot copy it fails.
+// The volume's secrets: STORAGE_ENCRYPTION_KEY, JWT_SECRET and API_KEY_SECRET.
+// The router writes this file on its first start, before it creates the
+// database, unless its environment supplies them, which PB's compose files do
+// not. The key encrypts the provider credentials and, since 3.8.55, the router
+// keys in api_keys.key too, so an archive without it cannot restore either. A
+// run that finds the file missing or cannot copy it fails. No other file on the
+// volume holds key material: cli-token-salt.json is only a salt, and the router
+// makes a new one if it is lost.
 const REQUIRED_SIDE_FILES = ['server.env'];
 // Copies left in the container's /tmp by a run that was killed.
 const TMP_PREFIX = 'router-backup-';

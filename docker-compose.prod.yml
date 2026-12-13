@@ -126,10 +126,10 @@ services:
   router-backup:
     # Nightly online copy of the router volume into ./backups/omniroute, see
     # scripts/router-backup/. A read-only VACUUM INTO, so the router keeps
-    # running. Same image as the router in docker-compose.yml (keep the tags in
+    # running. Same image as the router in docker-compose.yml (keep the references in
     # step), so the same SQLite build. Runs as root only to hand each archive to
     # the owner of ./backups/; the database is read as the volume's owner.
-    image: diegosouzapw/omniroute:3.8.51
+    image: cheaperinference/omniroute:3.8.55
     user: root
     entrypoint: ['node', '/opt/router-backup/router-backup.mjs']
     environment:
