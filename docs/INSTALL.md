@@ -420,7 +420,7 @@ The Docker `json-file` driver is the default log capture point. To ship logs to 
 
 Privileged actions are recorded in two places:
 
-- The `audit_log` table, visible at `/admin/audit`
+- The `audit_log` table, visible at `/admin/audit`; policy window is one year ([data lifecycle](data-lifecycle.md#store-retention))
 - Structured stdout logs with `kind: "audit"`
 
 Sensitive fields are redacted automatically, including `password`, `authorization`, `cookie`, `token`, `apiKey`, `secret`, `clientSecret`, `accessToken`, and `refreshToken`.
@@ -495,8 +495,30 @@ POST /api/projects/<slug>/graph/rebuild?mode=fresh
 
 `?force=full` still works as an alias for `?mode=full`.
 
+## Record search
+
+The assistant's `search` tool ranks a project's mirrored Jira tickets, Confluence pages and GitHub issues against the words of a request. Each record is matched two ways, and the two rankings are combined:
+
+- **By its words**: the title counts most, then the start of the body.
+- **By its meaning**: a local embedding model, `bge-small-en-v1.5`, ships inside the `web` and `worker` images. It runs on the CPU, needs no GPU, sends nothing outside the VM, and needs no setting.
+
+The worker keeps the index current:
+
+- **After each commit**, it updates the records the commit changed.
+- **On its first start after an upgrade**, it reads each project's records from the brain repo and then embeds them, one project at a time. In our tests, a brain of about 7,500 records took about 15 minutes to embed with 4 threads, and longer with fewer.
+
+Until a record has its vector, search finds it by its words alone.
+
+Optional worker and web settings:
+
+```env
+SEARCH_EMBED_THREADS=2   # CPU threads for embedding (default: half the cores, at most 4)
+SEARCH_EMBED_MODEL_DIR=  # a different model location; if no model is found there, search ranks by words alone
+```
+
 ## Next steps
 
 - [Upgrade Project Brain](UPGRADE.md)
 - [Back up and restore](BACKUP.md)
+- [Data lifecycle](data-lifecycle.md)
 - [Security model](security.md)

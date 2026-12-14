@@ -25,8 +25,9 @@ version such as `v1.4.2`.
 ./scripts/upgrade.sh v1.5.0
 ```
 
-See `docs/INSTALL.md`, `docs/UPGRADE.md`, and `docs/BACKUP.md` for operator
-instructions, including air-gapped install bundles.
+See `docs/INSTALL.md`, `docs/UPGRADE.md`, `docs/BACKUP.md`, and
+`docs/data-lifecycle.md` for operator instructions, including air-gapped
+install bundles.
 
 ## Images
 

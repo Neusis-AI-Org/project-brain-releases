@@ -36,6 +36,8 @@ The production overlay runs three backup sidecars automatically.
 | `workspace-backup` | Graphify workspace volume                  | `./backups/workspace/` | 14 days                      |
 | `router-backup`    | Router volume (`omniroute_data`)           | `./backups/omniroute/` | 14 days                      |
 
+The full retention policy, including these backups, is on [Data lifecycle](data-lifecycle.md).
+
 `router-backup` runs at 03:30 UTC. It copies the router's database while the router keeps running, checks the copy with SQLite's `integrity_check`, and writes it with the volume's other top-level files, such as `server.env`, to `omniroute-<UTC time>.tgz`. The router writes `server.env`, which holds the key to the provider credentials, on its first start, so a run that finds it missing or cannot copy it writes no archive and prunes nothing. It leaves out call logs, caches, app logs and `db_backups/`. Set `ROUTER_BACKUP_KEEP_DAYS` in `.env` to change the retention; the newest archive is always kept. The service reports unhealthy when its newest archive is more than 26 hours old.
 
 On an install from before `router-backup` existed, `scripts/upgrade.sh` creates `./backups/omniroute` (mode 700) and starts it. To start it by hand instead, run `mkdir -p backups/omniroute && chmod 700 backups/omniroute` and then `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d router-backup`. If `./backups/omniroute/` still holds archives made by hand under the old instructions (`omniroute_data-*.tgz`), delete them once the first `omniroute-*.tgz` exists: the sidecar never prunes them, and they hold an old copy of the router's keys.
