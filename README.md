@@ -15,9 +15,10 @@ cd project-brain-releases
 ./scripts/install.sh
 ```
 
-The installer asks for your domain, initial super-admin email, LLM provider,
-and image tag. Use `latest` for the current stable release or pin a specific
-version such as `v1.4.2`.
+The installer asks for your domain, a Let's Encrypt contact email, the initial
+super-admin email, the image registry, and the image tag. LLM providers are
+connected in the router at `/admin/router` after install. Use `latest` for the
+current stable release or pin a specific version such as `v1.4.2`.
 
 ## Upgrade
 

@@ -90,6 +90,8 @@ If it is interrupted during the migrations, or Compose exits while the `migrate`
 
 Move the key back onto its line, for example `OPENAI_API_KEY=<your key>`, with no line of its own left behind, then run the upgrade again. The upgrade recreates web and worker, so they get the key.
 
+Nothing in Project Brain reads `LLM_PROVIDER`, `LLM_MODEL` or these provider key lines: LLM keys are held by the router (`/admin/router`). Instead of repairing the key line, you can delete all of these lines, including the key's own line, and keep the key only in the router.
+
 ## Enable image signature verification
 
 Signature verification is recommended for production.

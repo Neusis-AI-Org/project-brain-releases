@@ -3,7 +3,7 @@
 #
 # What it does, in order:
 #   1. Verifies docker + docker compose are available.
-#   2. Prompts for the deployment essentials (domain, email, IdP, LLM key).
+#   2. Prompts for the deployment essentials (domain, emails, image source).
 #   3. Generates fresh secrets (BRAIN_MASTER_KEY, AUTH_SECRET, INTERNAL_SERVICE_TOKEN, POSTGRES_PASSWORD,
 #      ROUTER_INITIAL_PASSWORD).
 #   4. Writes .env (refusing to clobber an existing one).
@@ -52,38 +52,13 @@ ask() {
   fi
 }
 
-ask_secret() {
-  local prompt="$1" var
-  while [ -z "${var:-}" ]; do
-    read -r -s -p "$prompt: " var
-    # The terminal's newline goes to stderr: stdout is the captured value.
-    echo >&2
-  done
-  echo "$var"
-}
-
-bold "1/3 Domain & TLS"
+bold "1/2 Domain & TLS"
 APP_DOMAIN=$(ask "Public domain (e.g. brain.acme.com)")
 ACME_EMAIL=$(ask "Contact email for Let's Encrypt")
 SUPER_ADMIN_EMAIL=$(ask "Initial super-admin email (auto-promoted on first sign-in)")
 echo
 
-bold "2/3 LLM provider"
-echo "  1) Google Gemini"
-echo "  2) Anthropic Claude"
-echo "  3) OpenAI"
-LLM_CHOICE=$(ask "Choose [1-3]" "1")
-case "$LLM_CHOICE" in
-  1) LLM_PROVIDER=google;    LLM_MODEL_DEFAULT=gemini-3-flash-preview;     KEY_PROMPT="GOOGLE_GENERATIVE_AI_API_KEY" ;;
-  2) LLM_PROVIDER=anthropic; LLM_MODEL_DEFAULT=claude-sonnet-4-6;          KEY_PROMPT="ANTHROPIC_API_KEY" ;;
-  3) LLM_PROVIDER=openai;    LLM_MODEL_DEFAULT=gpt-4o-mini;                KEY_PROMPT="OPENAI_API_KEY" ;;
-  *) fail "invalid choice" ;;
-esac
-LLM_MODEL=$(ask "Model id" "$LLM_MODEL_DEFAULT")
-LLM_API_KEY=$(ask_secret "$KEY_PROMPT")
-echo
-
-bold "3/3 Image source"
+bold "2/2 Image source"
 IMAGE_REGISTRY=$(ask "Image registry" "ghcr.io/neusis-ai-org")
 IMAGE_TAG=$(ask "Image tag (e.g. v1.4.2 or latest)" "latest")
 echo
@@ -174,13 +149,6 @@ DEV_AUTH_ENABLED=false
 
 # Atlassian OAuth: configured through /admin/integrations after boot.
 
-# --- LLM ----------------------------------------------------------------
-LLM_PROVIDER=$LLM_PROVIDER
-LLM_MODEL=$LLM_MODEL
-GOOGLE_GENERATIVE_AI_API_KEY=$([ "$LLM_PROVIDER" = google    ] && echo "$LLM_API_KEY")
-ANTHROPIC_API_KEY=$(           [ "$LLM_PROVIDER" = anthropic ] && echo "$LLM_API_KEY")
-OPENAI_API_KEY=$(              [ "$LLM_PROVIDER" = openai    ] && echo "$LLM_API_KEY")
-
 # --- Scheduler ----------------------------------------------------------
 SCHEDULER_ENABLED=true
 
@@ -236,6 +204,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
     echo "Next steps:"
     echo "  - Point DNS at this server (A/AAAA → public IP)."
     echo "  - Wire up Microsoft Entra ID (AUTH_AZURE_AD_*) for SSO."
+    echo "  - Open /admin/router, select Connect router, then connect an LLM provider."
     echo "  - Read docs/BACKUP.md to verify the restore drill."
     exit 0
   fi

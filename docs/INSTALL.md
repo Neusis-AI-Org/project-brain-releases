@@ -39,10 +39,13 @@ cd project-brain-releases
 
 The installer asks for:
 
-- App domain
+- Public domain
+- Let's Encrypt contact email
 - Super-admin email
-- LLM provider
-- Provider API key
+- Image registry
+- Image tag
+
+It asks for no LLM provider or key: LLM providers are connected in the router after install (see [Configure the LLM provider](#configure-the-llm-provider)).
 
 It then writes `.env`, generates secrets, pulls images, runs migrations, starts the stack, and checks readiness.
 
