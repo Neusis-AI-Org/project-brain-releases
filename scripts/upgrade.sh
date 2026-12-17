@@ -9,7 +9,8 @@
 #   1. Snapshots the database via pg_dump (the brain repo lives in the
 #      customer's GitHub org, so only the DB needs backing up). The
 #      postgres-backup sidecar also runs nightly — this is the pre-upgrade
-#      snapshot specifically.
+#      snapshot specifically. After a good dump, prunes snapshots older than
+#      30 days while always keeping the newest 3.
 #   2. Pins IMAGE_TAG and APP_VERSION to the new tag in .env, so /api/health
 #      reports the release that runs.
 #   3. Optionally verifies the new images with cosign (set COSIGN_VERIFY=true
@@ -37,7 +38,11 @@
 # Auto-detects the prod overlay (docker-compose.prod.yml). If present, all
 # compose invocations include it.
 #
-# Rollback: re-run with the prior tag. Forward-only migrations mean a
+# Rollback: check out the prior release's files (git checkout <prior-tag>)
+# and run that release's upgrade.sh with its tag. Newer Compose files can
+# name images an older release never published. Releases before local backup
+# encryption write plain backups even with BACKUP_AGE_RECIPIENT set, and their
+# restore.sh cannot read .age snapshots. Forward-only migrations mean a
 # schema-breaking upgrade needs a fix-forward release, not a downgrade —
 # but the pre-upgrade snapshot in ./backups/ lets you restore via
 # scripts/restore.sh as a last resort.
@@ -60,10 +65,39 @@ fi
 
 # Read .env into the environment so we can branch on COSIGN_VERIFY etc.
 # Only export what we need; this file is shell-safe (no spaces in values).
+pre_upgrade_days_set="${PRE_UPGRADE_BACKUP_KEEP_DAYS+x}"
+pre_upgrade_count_set="${PRE_UPGRADE_BACKUP_KEEP_COUNT+x}"
+pre_upgrade_days_value="${PRE_UPGRADE_BACKUP_KEEP_DAYS-}"
+pre_upgrade_count_value="${PRE_UPGRADE_BACKUP_KEEP_COUNT-}"
 set -a
 # shellcheck disable=SC1091
 . ./.env
 set +a
+
+PRE_UPGRADE_BACKUP_KEEP_DAYS="$pre_upgrade_days_value"
+PRE_UPGRADE_BACKUP_KEEP_COUNT="$pre_upgrade_count_value"
+if [ -z "$pre_upgrade_days_set" ]; then
+  PRE_UPGRADE_BACKUP_KEEP_DAYS=30
+  if grep -q '^PRE_UPGRADE_BACKUP_KEEP_DAYS=' .env; then
+    PRE_UPGRADE_BACKUP_KEEP_DAYS="$(sed -n 's/^PRE_UPGRADE_BACKUP_KEEP_DAYS=//p' .env | tail -n 1)"
+  fi
+fi
+if [ -z "$pre_upgrade_count_set" ]; then
+  PRE_UPGRADE_BACKUP_KEEP_COUNT=3
+  if grep -q '^PRE_UPGRADE_BACKUP_KEEP_COUNT=' .env; then
+    PRE_UPGRADE_BACKUP_KEEP_COUNT="$(sed -n 's/^PRE_UPGRADE_BACKUP_KEEP_COUNT=//p' .env | tail -n 1)"
+  fi
+fi
+for key in PRE_UPGRADE_BACKUP_KEEP_DAYS PRE_UPGRADE_BACKUP_KEEP_COUNT; do
+  value="${!key}"
+  if [[ ! "$value" =~ ^[0-9]*[1-9][0-9]*$ ]]; then
+    echo "error: $key must be a whole number of 1 or more, got '$value'" >&2
+    exit 2
+  fi
+done
+PRE_UPGRADE_BACKUP_KEEP_COUNT="$(printf '%s\n' "$PRE_UPGRADE_BACKUP_KEEP_COUNT" | sed 's/^0*//')"
+# shellcheck source=backup-pre-upgrade.sh
+. "$SCRIPT_DIR/backup-pre-upgrade.sh"
 
 WORKER_STOP_TIMEOUT="${WORKER_STOP_TIMEOUT:-900}"
 case "$WORKER_STOP_TIMEOUT" in
@@ -86,8 +120,10 @@ fi
 # interruption leaves either the old file or the new one, never a partial one.
 # It stays mode 600 and, when root runs the script, keeps its owner.
 env_tmp=''
+backup_tmp=''
+backup_lock=''
 # Removes a half-written copy if the script stops inside upsert_env.
-trap '[ -z "$env_tmp" ] || rm -f "$env_tmp"' EXIT
+trap '[ -z "$env_tmp" ] || rm -f -- "$env_tmp"; [ -z "$backup_tmp" ] || rm -f -- "$backup_tmp"; [ -z "$backup_lock" ] || rmdir -- "$backup_lock"' EXIT
 upsert_env() {
   local key="$1" value="$2" owner
   # mktemp creates it mode 600; the same directory keeps the rename atomic.
@@ -110,20 +146,116 @@ upsert_env() {
   env_tmp=''
 }
 
-BACKUP_DIR="${BACKUP_DIR:-./backups/postgres}"
-mkdir -p "$BACKUP_DIR"
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-BACKUP_FILE="$BACKUP_DIR/projectbrain-pre-upgrade-$STAMP.sql.gz"
+# Removes specified keys from .env if present. Leaves file untouched if none found.
+remove_env_keys() {
+  local keys_alt="" key
+  for key in "$@"; do
+    if [ -n "$keys_alt" ]; then
+      keys_alt="${keys_alt}|${key}"
+    else
+      keys_alt="${key}"
+    fi
+  done
+  local pattern="^[[:space:]]*(export[[:space:]]+)?(${keys_alt})="
 
-echo "==> [1/9] Snapshotting database → $BACKUP_FILE"
-docker compose "${COMPOSE_ARGS[@]}" exec -T postgres pg_dump -U brain projectbrain | gzip > "$BACKUP_FILE"
+  if ! grep -qE "$pattern" .env; then
+    return 0
+  fi
 
-echo "==> [2/9] Pinning IMAGE_TAG and APP_VERSION to $NEW_TAG in .env"
+  local owner
+  env_tmp="$(mktemp .env.upgrade.XXXXXX)"
+  grep -vE "$pattern" .env > "$env_tmp"
+
+  if [ "$(id -u)" = 0 ]; then
+    owner="$(stat -c '%u:%g' .env 2>/dev/null || stat -f '%u:%g' .env)"
+    chown "$owner" "$env_tmp"
+  fi
+  chmod 600 "$env_tmp"
+  mv -f "$env_tmp" .env
+  env_tmp=''
+}
+
+backup_pre_upgrade
+
+if [ "$(sed -n 's/^BACKUP_KEEP_MONTHS=//p' .env | tail -n 1)" = 6 ]; then
+  echo '==> BACKUP_KEEP_MONTHS=6 was the old default; setting it to 3'
+  upsert_env BACKUP_KEEP_MONTHS 3
+  export BACKUP_KEEP_MONTHS=3
+fi
+
+backup_services=()
+if [ -f docker-compose.prod.yml ]; then
+  export IMAGE_TAG="$NEW_TAG"
+  services="$(docker compose "${COMPOSE_ARGS[@]}" config --services)"
+  for service in postgres-backup workspace-backup; do
+    if grep -qx "$service" <<<"$services"; then backup_services+=("$service"); fi
+  done
+fi
+# Compare the pulled image's registry digest with the manifest cosign signed.
+# A locally cached tag may otherwise refer to a different image.
+verify_pulled_image() {
+  local image="$1" signed="$2" digest repo_digest tag_id digest_id
+  digest="$(printf '%s' "$signed" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["critical"]["image"]["docker-manifest-digest"])')" || return 1
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  repo_digest="${image%:*}@$digest"
+  docker image inspect --format '{{join .RepoDigests "\n"}}' "$image" | grep -Fxq "$repo_digest" || return 1
+  tag_id="$(docker image inspect --format '{{.Id}}' "$image")" || return 1
+  digest_id="$(docker image inspect --format '{{.Id}}' "$repo_digest")" || return 1
+  [ -n "$tag_id" ] && [ "$tag_id" = "$digest_id" ]
+}
+if [ "${#backup_services[@]}" -gt 0 ]; then
+  registry="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}"
+  owner_repo="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
+  if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
+    for service in "${backup_services[@]}"; do
+      cosign verify --certificate-identity-regexp "^https://github\\.com/${owner_repo}/\\.github/workflows/release\\.yml@" \
+        --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+        "$registry/project-brain-$service:$NEW_TAG" >/dev/null
+    done
+  fi
+  # Fetch both replacements before stopping the existing schedules. An offline
+  # install may use a loaded release image when signature checks are disabled.
+  pull_backups=false
+  if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then pull_backups=true; fi
+  # A moving tag such as latest may point at a newer release: always pull it.
+  if [ "$NEW_TAG" = latest ]; then pull_backups=true; fi
+  for service in "${backup_services[@]}"; do
+    if ! docker image inspect "$registry/project-brain-$service:$NEW_TAG" >/dev/null 2>&1; then pull_backups=true; fi
+  done
+  if [ "$pull_backups" = true ]; then docker compose "${COMPOSE_ARGS[@]}" pull "${backup_services[@]}"; fi
+  if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
+    for service in "${backup_services[@]}"; do
+      image="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}/project-brain-$service:$NEW_TAG"
+      signed="$(cosign verify --certificate-identity-regexp "^https://github\\.com/${owner_repo}/\\.github/workflows/release\\.yml@" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
+      verify_pulled_image "$image" "$signed" || { echo "error: pulled image does not match signed digest: $image" >&2; exit 1; }
+    done
+  fi
+  # Compose starts these images by tag after the check, as it does the app
+  # images. Its default pull policy (missing) never re-pulls a cached tag, even
+  # latest, so only a retag by someone with Docker access on this host could
+  # change the image, and that access already controls the host (accepted
+  # limit).
+  docker compose "${COMPOSE_ARGS[@]}" stop "${backup_services[@]}"
+  echo '==> Starting encrypted backup sidecars'
+  # Convert older plain files first, as checked steps: a failure stops the
+  # script here, before IMAGE_TAG or the schema changes.
+  if [[ " ${backup_services[*]} " == *' postgres-backup '* ]]; then
+    docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps --entrypoint /hooks/10-encrypt-existing postgres-backup pre-backup
+  fi
+  if [[ " ${backup_services[*]} " == *' workspace-backup '* ]]; then
+    docker compose "${COMPOSE_ARGS[@]}" run --rm --no-deps workspace-backup --convert-only
+  fi
+  # --no-deps: leave postgres to the app restart below, even when its definition changed.
+  docker compose "${COMPOSE_ARGS[@]}" up -d --force-recreate --no-deps "${backup_services[@]}"
+fi
+
+echo "==> [2/9] Pinning IMAGE_TAG and APP_VERSION to $NEW_TAG in .env (and removing obsolete metadata)"
 upsert_env IMAGE_TAG "$NEW_TAG"
 # web and worker read APP_VERSION from .env (env_file), and /api/health
 # reports it. install.sh writes it once, so without this it stays at the
 # install tag after every upgrade.
 upsert_env APP_VERSION "$NEW_TAG"
+remove_env_keys GIT_SHA BUILD_TIME
 
 # Values sourced from .env are exported and take precedence over the updated
 # file during this process. Keep Compose on the newly pinned tag immediately;
@@ -142,10 +274,11 @@ if [ "${COSIGN_VERIFY:-false}" = "true" ]; then
     REGISTRY="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}"
     OWNER_REPO="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
     for image in web worker migrate graphify-sidecar graphify-egress-proxy; do
-      cosign verify \
+      signed="$(cosign verify \
         --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-        "$REGISTRY/project-brain-$image:$NEW_TAG" >/dev/null
+        "$REGISTRY/project-brain-$image:$NEW_TAG")"
+      [ -n "$signed" ] || { echo "error: missing signed digest for $image" >&2; exit 1; }
       echo "    ok: $REGISTRY/project-brain-$image:$NEW_TAG"
     done
   fi
@@ -154,7 +287,25 @@ else
 fi
 
 echo "==> [4/9] Pulling images for tag $NEW_TAG"
-docker compose "${COMPOSE_ARGS[@]}" pull migrate web worker graphify-sidecar graphify-egress-proxy
+pull_apps=false
+if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then pull_apps=true; fi
+if [ "$NEW_TAG" = latest ]; then pull_apps=true; fi
+# Check the images of the services pulled here (and the images they depend
+# on), so an unrelated uncached image does not force a pull on an offline host.
+app_services=(migrate web worker graphify-sidecar graphify-egress-proxy)
+if ! docker compose "${COMPOSE_ARGS[@]}" config --images "${app_services[@]}" | while IFS= read -r image; do
+  docker image inspect "$image" >/dev/null 2>&1 || exit 1
+done; then pull_apps=true; fi
+if [ "$pull_apps" = true ]; then
+  docker compose "${COMPOSE_ARGS[@]}" pull "${app_services[@]}"
+fi
+if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
+  for service in web worker migrate graphify-sidecar graphify-egress-proxy; do
+    image="$REGISTRY/project-brain-$service:$NEW_TAG"
+    signed="$(cosign verify --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
+    verify_pulled_image "$image" "$signed" || { echo "error: pulled image does not match signed digest: $image" >&2; exit 1; }
+  done
+fi
 
 # A migration can rewrite rows the old worker also writes (0034 withdraws
 # scope-exit deletes and closes staged runs), so the old worker must not run

@@ -17,6 +17,7 @@ Project Brain is a single-tenant Docker Compose stack. Each customer runs their 
 - Public DNS name pointed at the VM, such as `brain.acme.com`
 - Docker Engine 24+ with Compose v2
 - OpenSSL
+- `age` on the host for pre-upgrade snapshots and restores; keep the identity off host
 - An API key for Google Gemini, Anthropic Claude, or OpenAI
 
 Open inbound `80/tcp` and `443/tcp`. Keep `5432`, `6379`, `3000`, and `8080` closed; those ports are internal to Docker.
@@ -63,7 +64,7 @@ Sign in with the super-admin email you entered during setup.
 
 The installer creates:
 
-- `.env`, mode `0600`, with generated secrets and deployment config
+- `.env`, mode `0600`, with generated secrets and deployment config. Set `BACKUP_AGE_RECIPIENT` to the off-host backup key's public recipient before running the installer to encrypt backups from the first run; see [Backup and restore](BACKUP.md).
 - App services: `web`, `worker`, `graphify-sidecar`, `graphify-egress-proxy`, `postgres`, `redis`
 - `caddy` for TLS termination and automatic Let's Encrypt certificates
 - `postgres-backup` for daily database backups in `./backups/postgres/`
@@ -423,7 +424,7 @@ The Docker `json-file` driver is the default log capture point. To ship logs to 
 
 Privileged actions are recorded in two places:
 
-- The `audit_log` table, visible at `/admin/audit`; policy window is one year ([data lifecycle](data-lifecycle.md#store-retention))
+- The `audit_log` table, visible at `/admin/audit` (records user and invitation ids, not emails; sign-in tokens are not stored in `accounts`); policy window is one year ([data lifecycle](data-lifecycle.md#store-retention))
 - Structured stdout logs with `kind: "audit"`
 
 Sensitive fields are redacted automatically, including `password`, `authorization`, `cookie`, `token`, `apiKey`, `secret`, `clientSecret`, `accessToken`, and `refreshToken`.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Project Brain — restore Postgres from a pg_dump.gz backup.
+# Project Brain — restore Postgres from a compressed backup.
 #
 # Usage:
-#   scripts/restore.sh ./backups/postgres/projectbrain-20260429-030000.sql.gz
+#   RESTORE_AGE_IDENTITY=/path/to/key scripts/restore.sh ./backups/postgres/projectbrain-20260429-030000.sql.gz.age
 #
 # What it does:
 #   1. Confirms the backup file exists and looks like a gzipped SQL dump.
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 if [ $# -ne 1 ]; then
-  echo "usage: $0 <backup-file.sql.gz>" >&2
+  echo "usage: $0 <backup-file.sql.gz[.age]> (set RESTORE_AGE_IDENTITY for .age)" >&2
   exit 2
 fi
 
@@ -29,12 +29,21 @@ cd "$REPO_ROOT"
 [ -f "$BACKUP_FILE" ] || { echo "error: $BACKUP_FILE not found" >&2; exit 1; }
 [ -f .env ] || { echo "error: .env missing" >&2; exit 1; }
 
-# Sanity check: gzipped SQL dumps start with the gzip magic.
-if ! gzip -t "$BACKUP_FILE" 2>/dev/null; then
-  echo "error: $BACKUP_FILE is not a valid gzip file" >&2
-  exit 1
-fi
-
+case "$BACKUP_FILE" in
+  *.sql.gz.age)
+    [ -f "${RESTORE_AGE_IDENTITY:-}" ] || { echo 'error: RESTORE_AGE_IDENTITY must name an identity file' >&2; exit 1; }
+    command -v age >/dev/null || { echo 'error: age is required' >&2; exit 1; }
+    backup_stream() { age -d -i "$RESTORE_AGE_IDENTITY" "$BACKUP_FILE" | gzip -dc; }
+    if ! (set -o pipefail; age -d -i "$RESTORE_AGE_IDENTITY" "$BACKUP_FILE" | gzip -t) 2>/dev/null; then
+      echo "error: $BACKUP_FILE could not be decrypted or is not valid gzip" >&2; exit 1
+    fi ;;
+  *.sql.gz)
+    backup_stream() { gzip -dc "$BACKUP_FILE"; }
+    if ! gzip -t "$BACKUP_FILE" 2>/dev/null; then
+      echo "error: $BACKUP_FILE is not a valid gzip file" >&2; exit 1
+    fi ;;
+  *) echo 'error: expected a .sql.gz or .sql.gz.age file' >&2; exit 1 ;;
+esac
 # Detect prod overlay so we hit the right service set.
 COMPOSE_ARGS=(-f docker-compose.yml)
 if [ -f docker-compose.prod.yml ]; then
@@ -56,7 +65,7 @@ docker compose "${COMPOSE_ARGS[@]}" exec -T postgres psql -U brain -d postgres -
 docker compose "${COMPOSE_ARGS[@]}" exec -T postgres psql -U brain -d postgres -c "CREATE DATABASE projectbrain OWNER brain;"
 
 echo "==> [3/5] Restoring from $BACKUP_FILE"
-gunzip -c "$BACKUP_FILE" | docker compose "${COMPOSE_ARGS[@]}" exec -T postgres psql -U brain -d projectbrain >/dev/null
+backup_stream | docker compose "${COMPOSE_ARGS[@]}" exec -T postgres psql -U brain -d projectbrain >/dev/null
 
 echo "==> [4/5] Running migrations (in case backup pre-dates current schema)"
 docker compose "${COMPOSE_ARGS[@]}" run --rm migrate

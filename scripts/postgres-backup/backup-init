@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+mkdir -p /backups/last /backups/daily /backups/weekly /backups/monthly
+chmod 700 /backups /backups/last /backups/daily /backups/weekly /backups/monthly
+# A dump or conversion killed hard (host restart, OOM) leaves its private
+# temporary file behind, and neither rotation nor conversion matches its name.
+# Nothing writes here before the scheduler starts, so remove them now. Only the
+# .tmp. names pg_dump and encrypt-existing use are removed, so other files,
+# such as a hand-made .sql.gz.backup copy, stay.
+find /backups/last /backups/daily /backups/weekly /backups/monthly -maxdepth 1 -type f \
+  \( -name '*.sql.gz.tmp.??????' -o -name '*.sql.gz.age.tmp.??????' \) -delete
+if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  IFS=, read -r -a keys <<< "$BACKUP_AGE_RECIPIENT"
+  # Keys are comma-separated on one line: read would drop any key after a newline.
+  [[ "$BACKUP_AGE_RECIPIENT" != *, && "$BACKUP_AGE_RECIPIENT" != *$'\n'* ]] && [ "${#keys[@]}" -gt 0 ] || { echo 'invalid BACKUP_AGE_RECIPIENT' >&2; exit 1; }
+  recipients=()
+  for key in "${keys[@]}"; do
+    [[ "$key" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]] || { echo 'invalid BACKUP_AGE_RECIPIENT' >&2; exit 1; }
+    recipients+=(-r "$key")
+  done
+  # The pattern cannot check a key's checksum; age can. Parse the keys now, so
+  # a mistyped key stops the sidecar here instead of failing every nightly dump.
+  printf '' | age "${recipients[@]}" >/dev/null || { echo 'invalid BACKUP_AGE_RECIPIENT' >&2; exit 1; }
+  export BACKUP_SUFFIX=.sql.gz.age
+  # Encrypt older plain dumps before the scheduler starts, as the workspace
+  # sidecar does. The nightly pre-backup hook runs the same conversion.
+  /hooks/10-encrypt-existing pre-backup
+else
+  export BACKUP_SUFFIX=.sql.gz
+  echo 'warning: BACKUP_AGE_RECIPIENT unset; local Postgres dumps are plain' >&2
+fi
+exec /init.sh

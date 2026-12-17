@@ -32,7 +32,7 @@ The production overlay runs three backup sidecars automatically.
 
 | Sidecar            | What it backs up                           | Destination            | Default retention            |
 | ------------------ | ------------------------------------------ | ---------------------- | ---------------------------- |
-| `postgres-backup`  | The `projectbrain` database with `pg_dump` | `./backups/postgres/`  | 7 daily, 4 weekly, 6 monthly |
+| `postgres-backup`  | The `projectbrain` database with `pg_dump` | `./backups/postgres/`  | 7 daily, 4 weekly, 3 monthly |
 | `workspace-backup` | Graphify workspace volume                  | `./backups/workspace/` | 14 days                      |
 | `router-backup`    | Router volume (`omniroute_data`)           | `./backups/omniroute/` | 14 days                      |
 
@@ -56,22 +56,23 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 |   +-- daily/
 |   +-- weekly/
 |   +-- monthly/
-|   +-- projectbrain-pre-upgrade-*.sql.gz
+|   +-- last/
+|   +-- projectbrain-pre-upgrade-*.sql.gz.age
 +-- workspace/
-|   +-- workspace-2026-04-29T03-00-00.tar.gz
+|   +-- workspace-2026-04-29T03-00-00.tar.gz.age
 +-- omniroute/
     +-- omniroute-20260429T033000Z.tgz
 ```
 
-The `./backups/` directory is mode `0700` and owned by the user running Compose.
+The `./backups/` directory is mode `0700` and owned by the user running Compose. Upgrades set `./backups/postgres/` to mode `0700` and write pre-upgrade dumps mode `0600`. After each successful snapshot, `scripts/upgrade.sh` and `scripts/deploy-gce-remote.sh` prune pre-upgrade dumps older than 30 days by the UTC timestamp in their names, always keeping the newest 3. They also reclaim stamped private temporary dumps left by an interrupted snapshot when their UTC timestamp is older than the retention window. Set `PRE_UPGRADE_BACKUP_KEEP_DAYS` and `PRE_UPGRADE_BACKUP_KEEP_COUNT` in `.env` to change these defaults. The prune only touches top-level pre-upgrade dumps, not the sidecar's `daily/`, `weekly/`, or `monthly/` directories.
 
-Database dumps are gzipped and are usually much smaller than the live database.
+Database dumps are gzipped and are usually much smaller than the live database. Set `BACKUP_AGE_RECIPIENT` to the off-host public key before starting the sidecars. Postgres dumps, pre-upgrade snapshots and workspace tarballs then end in `.age`; the private identity must remain off host. Without that identity, encrypted backups cannot be recovered. On existing installations without a recipient, backups remain plain and the scripts warn. Previously written plain nightly dumps and workspace tarballs are encrypted when the backup sidecars restart, including ordinary Compose recreation. Upgrades convert both first and stop before `IMAGE_TAG` changes if a conversion fails. Linked daily, weekly, monthly and last dumps remain linked after conversion, so the transition needs space for one encrypted copy of each distinct dump. Pre-upgrade snapshots are mode 0600 in a mode 0700 directory; the newest three are kept across both encrypted and older plain files.
 
 ## Copy backups off host
 
 Local backups are not enough. Copy them to durable storage on a schedule, encrypted.
 
-Database dumps hold document bodies and staged sync content, and the router archive holds the router's own encryption key. Encrypt each file before it leaves the server, to a key that is kept off the server, and sync only the encrypted copies. The examples use [age](https://age-encryption.org).
+Database dumps hold document bodies and staged sync content, and the router archive holds the router's own encryption key. Encrypt each plain file before it leaves the server, to a key that is kept off the server, and sync only encrypted copies. Files already ending in `.age` are copied without re-encryption. The examples use [age](https://age-encryption.org).
 
 Create the key pair once, on a machine other than the server:
 
@@ -81,15 +82,31 @@ age-keygen -o projectbrain-backup.key
 
 Store `projectbrain-backup.key` with the escrowed `.env`, not on the server. Only the public key it prints (`age1...`) goes on the server.
 
-On the server, save this script in the install directory as `backup-offhost.sh`. It encrypts every backup file from the last `KEEP_DAYS` days that is new or has changed since its last encrypted copy into `./backups-offhost/`, prunes old encrypted copies, and then syncs `./backups-offhost/`, never `./backups/`:
+On the server, save this script in the install directory as `backup-offhost.sh`. It copies already encrypted files and encrypts older plain files from the last `KEEP_DAYS` days into `./backups-offhost/`, prunes old copies, and then syncs `./backups-offhost/`, never `./backups/`:
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
 
-AGE_RECIPIENT=age1...   # the public key
+AGE_RECIPIENT=age1...   # used only when .env sets no BACKUP_AGE_RECIPIENT
 KEEP_DAYS=30            # how long encrypted copies stay on the server
+
+# Use the same key(s) as local encryption, so a key rotation in .env also
+# reaches the off-host copies. If .env cannot be read, the script stops before
+# copying anything. .env is sourced as upgrade.sh sources it: it is mode 600,
+# and whoever can write it already chooses the images Docker runs, so sourcing
+# it as root gives them nothing new (accepted limit). The trailing dot keeps
+# $(...) from stripping a newline, which the key check below refuses.
+env_recipient="$(set -a; [ ! -f .env ] || . ./.env; printf '%s.' "${BACKUP_AGE_RECIPIENT:-}")"
+env_recipient="${env_recipient%.}"
+[ -z "$env_recipient" ] || AGE_RECIPIENT="$env_recipient"
+
+recipients=()
+IFS=, read -r -a keys <<< "$AGE_RECIPIENT"
+for key in "${keys[@]}"; do recipients+=(-r "$key"); done
+# Keys are comma-separated on one line: read would drop any key after a newline.
+[ "${#recipients[@]}" -gt 0 ] && [[ "$AGE_RECIPIENT" != *, && "$AGE_RECIPIENT" != *$'\n'* ]] || { echo 'invalid AGE_RECIPIENT' >&2; exit 1; }
 
 umask 077
 mkdir -p backups-offhost
@@ -98,25 +115,36 @@ mkdir -p backups-offhost
 find backups-offhost -type f -name '*.age.tmp' -delete
 
 # Encrypt to a temporary name and move it into place only on success, so a
-# partial file is never skipped as up to date or uploaded.
+# partial file is never skipped as up to date or uploaded. A failed find
+# listing only delays some copies until the next run.
 failed=0
 while IFS= read -r -d '' f; do
-  out="backups-offhost/${f#backups/}.age"
-  [ "$out" -nt "$f" ] && continue
+  # When both generations remain, prefer the locally encrypted original. If
+  # encryption is turned off (BACKUP_AGE_RECIPIENT emptied) mid-week, the plain
+  # weekly or monthly dump is skipped while its .age sibling remains; the same
+  # dump still goes off host under its daily name.
+  case "$f" in *.age) ;; *) [ ! -f "$f.age" ] || continue ;; esac
+  out="backups-offhost/${f#backups/}"
+  case "$f" in *.age) ;; *) out+=.age ;; esac
+  case "$f" in
+    *.age) [ -f "$out" ] && cmp -s "$f" "$out" && continue ;;
+    *) [ -f "$out" ] && [ "$out" -nt "$f" ] && continue ;;
+  esac
   mkdir -p "$(dirname "$out")"
-  if age -r "$AGE_RECIPIENT" -o "$out.tmp" "$f"; then
+  if { case "$f" in *.age) cp "$f" "$out.tmp" && touch "$out.tmp" ;; *) age "${recipients[@]}" -o "$out.tmp" "$f" ;; esac; }; then
     mv "$out.tmp" "$out"
   else
     rm -f "$out.tmp"
     failed=1
   fi
-done < <(find backups -type f \( -name '*.gz' -o -name '*.tgz' \) -mtime -"$KEEP_DAYS" -print0)
+done < <(find backups -type f \( -name '*.gz' -o -name '*.tgz' -o -name '*.gz.age' -o -name '*.tgz.age' \) -mtime -"$KEEP_DAYS" -print0)
 
-# Prune encrypted copies older than KEEP_DAYS, or whose backup is gone.
+# Prune encrypted copies older than KEEP_DAYS, or whose backup is gone. A failed
+# find listing only prunes less until the next run.
 find backups-offhost -type f -name '*.age' -mtime +"$KEEP_DAYS" -delete
 while IFS= read -r -d '' out; do
   f="backups/${out#backups-offhost/}"
-  [ -e "${f%.age}" ] || rm -f "$out"
+  [ -e "$f" ] || [ -e "${f%.age}" ] || rm -f "$out"
 done < <(find backups-offhost -type f -name '*.age' -print0)
 
 if [ "$failed" -ne 0 ]; then
@@ -129,12 +157,6 @@ aws s3 sync backups-offhost/ "s3://acme-projectbrain-backups/$(hostname)/"
 # gsutil -m rsync -r backups-offhost/ "gs://acme-projectbrain-backups/$(hostname)/"
 # az storage blob sync --account-name acmeprojectbrain --container backups --source backups-offhost/ --delete-destination false
 # rclone copy backups-offhost/ remote:projectbrain-backups   # S3, B2, R2, OneDrive, and others
-```
-
-To use GPG instead of age, replace the `age` line with:
-
-```bash
-  if gpg --batch --yes --trust-model always --encrypt --recipient <key-id> -o "$out.tmp" "$f"; then
 ```
 
 Set retention on the destination, for example with a bucket lifecycle rule, and make it longer than `KEEP_DAYS`. Each of these tools re-uploads any local file the destination no longer has, so if the destination deleted a copy that is still in `./backups-offhost/`, the next run would put it back. The script never re-encrypts a backup older than `KEEP_DAYS`, so once its local copy is pruned, only the destination's retention decides how long it is kept. The commands above never delete from the destination: `rclone sync` would, so the example uses `rclone copy`.
@@ -153,13 +175,13 @@ Use `scripts/restore.sh` for database restores. It stops app services, rebuilds 
 
 The server's `.env` must hold the production values listed in [Keep the key and `.env` off the server](#keep-the-key-and-env-off-the-server).
 
-`restore.sh` takes only a plain gzip dump. To restore from an off-host copy, decrypt it first on the machine that holds the backup key, then copy the result to the server:
+Copy the encrypted dump to the server and supply an identity at restore time (for example, from a temporary protected mount). Do not store the identity in the install directory or `.env`. The restore decrypts in a pipe without writing a plain dump:
 
 ```bash
-age -d -i projectbrain-backup.key -o projectbrain-20260429.sql.gz projectbrain-20260429.sql.gz.age
+RESTORE_AGE_IDENTITY=/path/to/projectbrain-backup.key ./scripts/restore.sh ./backups/postgres/daily/projectbrain-20260429.sql.gz.age
 ```
 
-Then restore it:
+Older plain dumps still work:
 
 ```bash
 ./scripts/restore.sh ./backups/postgres/daily/projectbrain-20260429.sql.gz
@@ -185,15 +207,14 @@ The workspace contains shallow Git clones and graphify artifacts. Losing it does
 
 Restore it only if you want to avoid the cold-start cost.
 
-The commands read a plain `.tar.gz` from `./backups/workspace/`. To restore from an off-host copy (`.tar.gz.age`), decrypt it first as in [Restore the database](#restore-the-database) and put the result in `./backups/workspace/`.
+For a `.tar.gz.age` workspace snapshot, decrypt on the host into the container's stdin. The identity stays outside the install directory and no plain tarball is written (for an older plain `.tar.gz`, replace the `age -d` command with `cat`):
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml stop worker graphify-sidecar graphify-egress-proxy
 
-docker run --rm \
-  -v project-brain_graphify_workspace:/workspace \
-  -v "$PWD/backups/workspace:/archive:ro" \
-  alpine sh -c 'cd /workspace && tar -xzf /archive/workspace-<timestamp>.tar.gz --strip-components=1'
+(set -o pipefail; age -d -i /path/to/projectbrain-backup.key backups/workspace/workspace-<timestamp>.tar.gz.age | \
+  docker run --rm -i -v project-brain_graphify_workspace:/workspace \
+    alpine sh -c 'cd /workspace && tar -xzf - --strip-components=2')
 
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d worker graphify-sidecar graphify-egress-proxy
 ```
@@ -274,8 +295,8 @@ The drill proves both the backup and the escrowed key. Run it once before launch
 
    Don't continue while any host prints `REACHABLE`.
 
-6. Copy a recent off-host backup to staging and decrypt it, as in [Restore the database](#restore-the-database).
-7. Run `./scripts/restore.sh <path>`.
+6. Copy a recent off-host encrypted backup to staging and supply the identity at restore time, as in [Restore the database](#restore-the-database).
+7. Run `RESTORE_AGE_IDENTITY=/path/to/key ./scripts/restore.sh <path>`.
 8. Sign in as a super admin.
 9. Check that the key decrypts the stored credentials:
    - **Admin > Integrations**: the Atlassian OAuth chip must show `configured`. It shows `not configured` when the stored secret can't be decrypted.
@@ -290,7 +311,7 @@ If the drill fails, fix the restore path or recover the key before relying on th
 
 If your platform already handles backups, such as Velero, pgBackRest, or managed Postgres backups, remove the sidecars from the production overlay or override them with a third Compose file.
 
-`scripts/upgrade.sh` still creates a pre-upgrade database snapshot even when the sidecars are disabled.
+`scripts/upgrade.sh` still creates a mode `0600` pre-upgrade snapshot and prunes old snapshots after each successful dump, even when the sidecars are disabled (30 days, newest 3 always kept; configure both limits in `.env`). It writes `.sql.gz.age` when the recipient is set; otherwise it warns and writes a plain `.sql.gz`.
 
 ## Not backed up
 

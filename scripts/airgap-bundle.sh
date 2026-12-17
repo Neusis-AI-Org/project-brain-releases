@@ -2,7 +2,7 @@
 # Project Brain — build an air-gapped install bundle.
 #
 # Produces a single tarball containing:
-#   - All five images at the requested tag (web, worker, migrate, graphify sidecar/proxy)
+#   - All seven images at the requested tag (including encrypted backups)
 #   - docker-compose.yml + docker-compose.prod.yml + Caddyfile
 #   - install.sh, upgrade.sh, restore.sh, omniroute-maint/
 #   - .env.example
@@ -43,6 +43,8 @@ IMAGES=(
   "$REGISTRY/project-brain-migrate:$TAG"
   "$REGISTRY/project-brain-graphify-sidecar:$TAG"
   "$REGISTRY/project-brain-graphify-egress-proxy:$TAG"
+  "$REGISTRY/project-brain-postgres-backup:$TAG"
+  "$REGISTRY/project-brain-workspace-backup:$TAG"
 )
 
 echo "==> [1/4] Pulling $TAG"
@@ -56,7 +58,11 @@ docker save -o "$STAGE/images.tar" "${IMAGES[@]}"
 echo "==> [3/4] Staging compose + scripts + docs"
 cp docker-compose.yml docker-compose.prod.yml Caddyfile .env.example "$STAGE/"
 mkdir -p "$STAGE/scripts/omniroute-maint" "$STAGE/scripts/router-backup" "$STAGE/docker"
-cp scripts/install.sh scripts/upgrade.sh scripts/restore.sh "$STAGE/scripts/"
+cp scripts/install.sh scripts/upgrade.sh scripts/restore.sh scripts/backup-pre-upgrade.sh "$STAGE/scripts/"
+mkdir -p "$STAGE/scripts/postgres-backup"
+cp scripts/postgres-backup/Dockerfile scripts/postgres-backup/backup-init scripts/postgres-backup/pg_dump scripts/postgres-backup/encrypt-existing "$STAGE/scripts/postgres-backup/"
+mkdir -p "$STAGE/scripts/workspace-backup"
+cp scripts/workspace-backup/Dockerfile scripts/workspace-backup/backup-init "$STAGE/scripts/workspace-backup/"
 # docker-compose.yml mounts this directory into omniroute-maint.
 cp scripts/omniroute-maint/omniroute-maint.mjs "$STAGE/scripts/omniroute-maint/"
 # docker-compose.prod.yml mounts this directory into router-backup.
@@ -74,7 +80,7 @@ Registry:  $REGISTRY
 Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 Contents:
-  images.tar             docker save of all 5 images
+  images.tar             docker save of all 7 images
   docker-compose.yml     base stack
   docker-compose.prod.yml prod overlay (Caddy + backups)
   Caddyfile              auto-TLS reverse proxy
@@ -82,6 +88,9 @@ Contents:
   scripts/install.sh     interactive bootstrap
   scripts/upgrade.sh     upgrade flow
   scripts/restore.sh     restore from backup
+  scripts/backup-pre-upgrade.sh pre-upgrade snapshot support
+  scripts/postgres-backup/ encrypted backup image source
+  scripts/workspace-backup/ encrypted workspace image source
   scripts/omniroute-maint/ router volume housekeeping
   scripts/router-backup/ nightly router volume backup
 

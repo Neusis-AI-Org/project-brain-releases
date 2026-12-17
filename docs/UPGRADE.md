@@ -31,17 +31,19 @@ Replace `v1.5.0` with the version you want to install.
 1. Creates a pre-upgrade database snapshot:
 
    ```text
-   ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz
+   ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz.age
    ```
 
-2. Writes the new tag to `.env`:
+   With `BACKUP_AGE_RECIPIENT` set, the snapshot is encrypted to its off-host public key; otherwise it ends in `.sql.gz` and the script warns. Keep the private identity off the server. The directory is mode `0700` and the snapshot is mode `0600`. After a successful snapshot, the script prunes pre-upgrade dumps older than 30 days, always keeping the newest 3. Set `PRE_UPGRADE_BACKUP_KEEP_DAYS` and `PRE_UPGRADE_BACKUP_KEEP_COUNT` in `.env` to adjust these limits.
+
+2. Writes the new tag to `.env` and removes obsolete `GIT_SHA` and `BUILD_TIME` overrides if present:
 
    ```env
    IMAGE_TAG=v1.5.0
    APP_VERSION=v1.5.0
    ```
 
-   `/api/health` reports `APP_VERSION` as the running version.
+   `/api/health` reports `APP_VERSION` (pinned to the requested release tag in `.env`), alongside the Git SHA and build time baked into the running Docker image (identifying the release image, not the installation host or upgrade execution time).
 
 3. Verifies image signatures if `COSIGN_VERIFY=true` and `cosign` is installed.
 4. Pulls `migrate`, `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy` at the new tag.
@@ -115,6 +117,8 @@ After this, `upgrade.sh` rejects images that were not signed by the official rel
 
 Schema migrations are forward-only. If a release includes a schema-breaking migration, you cannot safely roll back by changing `IMAGE_TAG` alone.
 
+To return to an older release when no schema-breaking migration came after it, run that release's own files. In `project-brain-releases`, run `git checkout v1.4.2`, then `./scripts/upgrade.sh v1.4.2`. A newer release's files can name images that an older release never published, and the upgrade then fails at the image pull, before it stops any service. Run `git checkout main` before the next upgrade. Releases before local backup encryption write plain backups again, even with `BACKUP_AGE_RECIPIENT` set: the pre-upgrade snapshot, the nightly dumps and the workspace archives. Encrypted files already on disk stay as they are.
+
 Use one of these paths:
 
 | Path                  | When to use it                                                                             |
@@ -122,14 +126,14 @@ Use one of these paths:
 | Fix forward           | Preferred. Upgrade to the next patch release, such as `v1.5.1`.                            |
 | Restore from snapshot | Use when you must return to the previous version. Data written after the snapshot is lost. |
 
-To restore from the pre-upgrade snapshot:
+To restore from the pre-upgrade snapshot, run these commands from your current checkout. The `scripts/restore.sh` of a release before local backup encryption cannot read an `.age` snapshot.
 
 ```bash
 sed -i -e 's|^IMAGE_TAG=.*|IMAGE_TAG=v1.4.2|' -e 's|^APP_VERSION=.*|APP_VERSION=v1.4.2|' .env
-./scripts/restore.sh ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz
+RESTORE_AGE_IDENTITY=/path/to/projectbrain-backup.key ./scripts/restore.sh ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz.age
 ```
 
-The restore script drops and recreates the database, restores the snapshot, re-runs migrations defensively, and starts the old version.
+The identity stays off host until restore time; the script decrypts through a pipe. If `BACKUP_AGE_RECIPIENT` was unset, the snapshot instead ends in `.sql.gz` and restores without an identity. The newest three pre-upgrade snapshots are kept, including older plain ones. The restore script drops and recreates the database, restores the snapshot, re-runs migrations defensively, and starts the old version.
 
 :::warning
 Restore only during a maintenance window. Any writes made between the snapshot and restore are lost.

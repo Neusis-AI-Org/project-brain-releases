@@ -28,6 +28,8 @@ bold "Project Brain — production install"
 echo
 
 # --- Preflight ----------------------------------------------------------
+# Keys are comma-separated on one line: .env would keep only the first line.
+[[ "${BACKUP_AGE_RECIPIENT:-}" != *$'\n'* ]] || fail "BACKUP_AGE_RECIPIENT must be on one line, keys separated by commas."
 command -v docker >/dev/null 2>&1 || fail "docker not found. Install Docker Engine 24+ and re-run."
 docker compose version >/dev/null 2>&1 || fail "docker compose plugin not available."
 command -v openssl >/dev/null 2>&1 || fail "openssl not found (used to generate secrets)."
@@ -159,7 +161,10 @@ LOG_LEVEL=info
 # --- Backups (override defaults if needed) ------------------------------
 BACKUP_KEEP_DAYS=7
 BACKUP_KEEP_WEEKS=4
-BACKUP_KEEP_MONTHS=6
+BACKUP_KEEP_MONTHS=${BACKUP_KEEP_MONTHS:-3}
+BACKUP_AGE_RECIPIENT=${BACKUP_AGE_RECIPIENT:-}
+PRE_UPGRADE_BACKUP_KEEP_DAYS=30
+PRE_UPGRADE_BACKUP_KEEP_COUNT=3
 WORKSPACE_BACKUP_RETENTION_DAYS=14
 ROUTER_BACKUP_KEEP_DAYS=14
 
@@ -167,8 +172,6 @@ ROUTER_BACKUP_KEEP_DAYS=14
 IMAGE_REGISTRY=$IMAGE_REGISTRY
 IMAGE_TAG=$IMAGE_TAG
 APP_VERSION=$IMAGE_TAG
-GIT_SHA=unknown
-BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # --- Upgrade verification (set true once cosign is on the host) ---------
 COSIGN_VERIFY=false
@@ -177,6 +180,9 @@ chmod 600 .env
 
 mkdir -p backups/postgres backups/workspace backups/omniroute
 chmod 700 backups
+if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  warn 'BACKUP_AGE_RECIPIENT is unset; local backups will be plain. Set the off-host age public key in .env.'
+fi
 
 # --- Compose up ---------------------------------------------------------
 bold "Pulling images ($IMAGE_REGISTRY:$IMAGE_TAG)"

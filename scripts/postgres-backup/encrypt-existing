@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in error) exit 0 ;; esac
+# List find's matches into the named array. mapfile cannot see find's exit
+# status, so wait on find: a failed listing stops the conversion.
+list_files() {
+  local -n list_into="$1"
+  local find_pid
+  shift
+  exec 3< <(find "$@" -print0)
+  find_pid=$!
+  mapfile -d '' -t list_into <&3
+  exec 3<&-
+  wait "$find_pid"
+}
+mkdir -p /backups/last /backups/daily /backups/weekly /backups/monthly
+if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  echo 'warning: BACKUP_AGE_RECIPIENT unset; local Postgres dumps are plain' >&2
+else
+  umask 077
+  chmod 700 /backups /backups/last /backups/daily /backups/weekly /backups/monthly
+
+  recipients=()
+  IFS=, read -r -a keys <<<"$BACKUP_AGE_RECIPIENT"
+  # Keys are comma-separated on one line: read would drop any key after a newline.
+  [[ "$BACKUP_AGE_RECIPIENT" != *, && "$BACKUP_AGE_RECIPIENT" != *$'\n'* ]] || { echo 'invalid age recipient' >&2; exit 2; }
+  for key in "${keys[@]}"; do
+    [[ "$key" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]] || { echo 'invalid age recipient' >&2; exit 2; }
+    recipients+=(-r "$key")
+  done
+  [ "${#recipients[@]}" -gt 0 ] || { echo 'invalid age recipient' >&2; exit 2; }
+
+  # Convert older plain backups too. The image's retention matches the .age
+  # suffix on new backups; legacy filenames must be removed after conversion.
+  files=()
+  list_files files /backups/last /backups/daily /backups/weekly /backups/monthly -maxdepth 1 -type f -name '*.sql.gz'
+  for file in "${files[@]}"; do
+  [ -f "$file" ] || continue
+  out="$file.age"
+  [ ! -L "$out" ] || { echo "encrypted backup is a symlink: $out" >&2; exit 1; }
+  inode="$(stat -c '%d:%i' -- "$file")"
+  tmp="$(mktemp "$out.tmp.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  age "${recipients[@]}" -o "$tmp" "$file"
+  touch -r "$file" "$tmp"
+  chmod 600 "$tmp"
+  # Re-encrypt the still-present source on retry, then replace the published
+  # ciphertext atomically before unlinking any plain hard links.
+  mv -f -- "$tmp" "$out"
+  trap - EXIT
+  # Finish every name sharing this inode before encrypting the next dump;
+  # only then is the old inode freed for the next ciphertext.
+  for linked in "${files[@]}"; do
+    [ -f "$linked" ] || continue
+    [ "$(stat -c '%d:%i' -- "$linked")" = "$inode" ] || continue
+    if [ "$linked" != "$file" ]; then
+      [ ! -L "$linked.age" ] || { echo "encrypted backup is a symlink: $linked.age" >&2; exit 1; }
+      linked_tmp="$(mktemp "$linked.age.tmp.XXXXXX")"
+      rm -- "$linked_tmp"
+      ln -- "$out" "$linked_tmp"
+      mv -f -- "$linked_tmp" "$linked.age"
+    fi
+    rm -f "$linked"
+  done
+  done
+
+  # Upstream writes each latest link to a bare file name, so its target is
+  # relative to the link's directory. A hand-made link with an absolute target
+  # is not converted: it dangles once its plain dump is converted.
+  links=()
+  list_files links /backups/last /backups/daily /backups/weekly /backups/monthly -maxdepth 1 -type l -name '*.sql.gz'
+  for link in "${links[@]}"; do
+  target="$(readlink "$link")"
+  if [ -e "$(dirname "$link")/$target.age" ]; then
+    ln -sfn "$target.age" "$link.age"
+    rm -f "$link"
+  fi
+  done
+fi
+
+# Run count-based monthly pruning after the nightly rotation in either mode.
+# Upstream rotates only the current suffix, so retain by date across both.
+if [ "${1:-}" = pre-backup ]; then exit 0; fi
+
+keep_mins="${BACKUP_KEEP_MINS:-1440}"
+[[ "$keep_mins" =~ ^[0-9]+$ ]] || { echo 'invalid BACKUP_KEEP_MINS' >&2; exit 2; }
+# Upstream only expires last/ files with the current suffix. Expire old
+# ciphertext there as well when an installation returns to plain backups.
+find /backups/last -maxdepth 1 -type f \
+  \( -name 'projectbrain-????????-??????.sql.gz' -o -name 'projectbrain-????????-??????.sql.gz.age' \) \
+  -mmin "+$keep_mins" -delete
+
+for period in daily weekly monthly; do
+  case "$period" in
+    daily) keep="${BACKUP_KEEP_DAYS:-7}" ;;
+    weekly) keep="${BACKUP_KEEP_WEEKS:-4}" ;;
+    monthly) keep="${BACKUP_KEEP_MONTHS:-3}" ;;
+  esac
+  [[ "$keep" =~ ^[0-9]+$ ]] || { echo "invalid BACKUP_KEEP_${period^^}" >&2; exit 2; }
+  dated=()
+  list_files dated "/backups/$period" -maxdepth 1 -type f \
+    \( -name 'projectbrain-[0-9]*.sql.gz' -o -name 'projectbrain-[0-9]*.sql.gz.age' \)
+  # Newest first: the names sort by their date stamp.
+  mapfile -t dated < <(for path in "${dated[@]}"; do printf '%s\n' "${path##*/}"; done | sort -r)
+  # Each rotation bucket can contain an encrypted and a plain copy of the
+  # same date. Count dates, not suffixes, while enforcing the age window.
+  seen=()
+  for file in "${dated[@]}"; do
+    date="${file#projectbrain-}"
+    date="${date%%.*}"
+    if [[ ! "$date" =~ ^[0-9]{8}$ ]] && [ "$period" = daily ]; then continue; fi
+    if [[ ! "$date" =~ ^[0-9]{6}$ ]] && [ "$period" != daily ]; then continue; fi
+    if [[ ! " ${seen[*]} " == *" $date "* ]]; then seen+=("$date"); fi
+    if [ "${#seen[@]}" -gt "$keep" ]; then rm -f -- "/backups/$period/$file"; fi
+  done
+done

@@ -22,7 +22,8 @@
 #                       customer-provided certs from ./certs (see docs/INSTALL.md).
 #   BACKUP_KEEP_DAYS    default 7
 #   BACKUP_KEEP_WEEKS   default 4
-#   BACKUP_KEEP_MONTHS  default 6
+#   BACKUP_KEEP_MONTHS  default 3
+#   BACKUP_AGE_RECIPIENT age public key(s), comma-separated; unset keeps plain backups
 #   WORKSPACE_BACKUP_RETENTION_DAYS  default 14
 #   ROUTER_BACKUP_KEEP_DAYS          default 14
 
@@ -73,7 +74,7 @@ services:
   postgres-backup:
     # Logical pg_dump on cron. Retention is handled by the image. Restore
     # with scripts/restore.sh — see docs/BACKUP.md.
-    image: prodrigestivill/postgres-backup-local:16
+    image: ${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}/project-brain-postgres-backup:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       POSTGRES_HOST: postgres
@@ -83,7 +84,8 @@ services:
       SCHEDULE: '@daily'
       BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
       BACKUP_KEEP_WEEKS: ${BACKUP_KEEP_WEEKS:-4}
-      BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-6}
+      BACKUP_KEEP_MONTHS: ${BACKUP_KEEP_MONTHS:-3}
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
       HEALTHCHECK_PORT: '8080'
       # Match the format scripts/upgrade.sh and scripts/restore.sh expect.
       POSTGRES_EXTRA_OPTS: '-Z 6 --quote-all-identifiers'
@@ -105,7 +107,8 @@ services:
     # git clones + intermediate graphify artifacts — losing it forces every
     # project's next graph rebuild to start cold (re-clone, re-extract). Not
     # data loss, but expensive in LLM spend. Retention is short by design.
-    image: offen/docker-volume-backup:v2
+    image: ${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}/project-brain-workspace-backup:${IMAGE_TAG:-latest}
+    command: ['-foreground']
     restart: unless-stopped
     environment:
       BACKUP_CRON_EXPRESSION: '0 3 * * *'
@@ -113,6 +116,7 @@ services:
       BACKUP_PRUNING_PREFIX: 'workspace-'
       BACKUP_RETENTION_DAYS: ${WORKSPACE_BACKUP_RETENTION_DAYS:-14}
       BACKUP_COMPRESSION: 'gz'
+      AGE_PUBLIC_KEYS: ${BACKUP_AGE_RECIPIENT:-}
     volumes:
       - graphify_workspace:/backup/workspace:ro
       - ./backups/workspace:/archive

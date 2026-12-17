@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = --version ] || [ "${1:-}" = --help ]; then exec /usr/bin/pg_dump "$@"; fi
+
+args=()
+output=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -Z | --compress)
+      [ "$#" -ge 2 ] || { echo 'pg_dump: missing compression level' >&2; exit 2; }
+      shift 2 ;;
+    -Z?* | --compress=*) shift ;;
+    -f?*) output="${1#-f}"; shift ;;
+    -f | --file)
+      [ "$#" -ge 2 ] || { echo 'pg_dump: missing output filename' >&2; exit 2; }
+      output="$2"; shift 2 ;;
+    --file=*) output="${1#--file=}"; shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+[ -n "$output" ] || { echo 'pg_dump: output filename required' >&2; exit 2; }
+if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
+  case "$output" in *.sql.gz) ;; *) echo 'pg_dump: expected .sql.gz output' >&2; exit 2 ;; esac
+  umask 077
+  tmp="$(mktemp "${output}.tmp.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  /usr/bin/pg_dump "${args[@]}" |
+    { IFS= read -r -n 1 first || [ -n "$first" ] || exit 1; printf '%s' "$first"; cat; } |
+    gzip -6 > "$tmp"
+  [ -s "$tmp" ] || { echo 'pg_dump: empty backup' >&2; exit 1; }
+  [ ! -e "$output" ] && [ ! -L "$output" ] || { echo 'pg_dump: output already exists' >&2; exit 1; }
+  mv -- "$tmp" "$output"
+  trap - EXIT
+  exit
+fi
+case "$output" in *.sql.gz.age) ;; *) echo 'pg_dump: expected .sql.gz.age output' >&2; exit 2 ;; esac
+
+recipients=()
+IFS=, read -r -a keys <<<"$BACKUP_AGE_RECIPIENT"
+# Keys are comma-separated on one line: read would drop any key after a newline.
+[[ "$BACKUP_AGE_RECIPIENT" != *, && "$BACKUP_AGE_RECIPIENT" != *$'\n'* ]] || { echo 'pg_dump: invalid age recipient' >&2; exit 2; }
+for key in "${keys[@]}"; do
+  [[ "$key" =~ ^age1[023456789acdefghjklmnpqrstuvwxyz]{58}$ ]] || { echo 'pg_dump: invalid age recipient' >&2; exit 2; }
+  recipients+=(-r "$key")
+done
+[ "${#recipients[@]}" -gt 0 ] || { echo 'pg_dump: invalid age recipient' >&2; exit 2; }
+umask 077
+tmp="$(mktemp "${output}.tmp.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+/usr/bin/pg_dump "${args[@]}" |
+  { IFS= read -r -n 1 first || [ -n "$first" ] || exit 1; printf '%s' "$first"; cat; } |
+  gzip -6 | age "${recipients[@]}" -o "$tmp"
+test -s "$tmp"
+if [ -e "$output" ] || [ -L "$output" ]; then
+  echo 'pg_dump: output already exists' >&2
+  exit 1
+fi
+mv -- "$tmp" "$output"
+trap - EXIT

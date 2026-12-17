@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+# Fail when find fails, not only when the conversion loop does.
+set -o pipefail
+umask 077
+if [ -n "${AGE_PUBLIC_KEYS:-}" ]; then
+  chmod 700 /archive
+  recipients=''
+  old_ifs="$IFS"
+  IFS=,
+  for key in $AGE_PUBLIC_KEYS; do
+    # The same pattern as the Postgres sidecar: age1 and 58 bech32 characters.
+    # A space or newline is not a key character, so such a value fails here.
+    case "$key" in
+      age1*[!023456789acdefghjklmnpqrstuvwxyz]*) echo 'invalid AGE_PUBLIC_KEYS' >&2; exit 1 ;;
+      age1*) [ "${#key}" -eq 62 ] || { echo 'invalid AGE_PUBLIC_KEYS' >&2; exit 1; } ;;
+      *) echo 'invalid AGE_PUBLIC_KEYS' >&2; exit 1 ;;
+    esac
+    recipients="$recipients -r $key"
+  done
+  IFS="$old_ifs"
+  [ -n "$recipients" ] || { echo 'invalid AGE_PUBLIC_KEYS' >&2; exit 1; }
+  # The keys have no whitespace; split the age arguments intentionally.
+  # Parse them now, so a mistyped checksum stops the sidecar here instead of
+  # failing the first nightly archive.
+  printf '' | age $recipients >/dev/null || { echo 'invalid AGE_PUBLIC_KEYS' >&2; exit 1; }
+  # The upstream scheduler starts only after all older archives are converted.
+  find /archive -maxdepth 1 -type f -name 'workspace-*.tar.gz' -print0 | while IFS= read -r -d '' file; do
+    out="$file.age"
+    tmp="$(mktemp "$out.XXXXXX")"
+    trap 'rm -f -- "$tmp"' EXIT
+    # A previous run can leave both names after publishing. Re-encrypt from
+    # the source and atomically replace the ciphertext before removing it.
+    age $recipients -o "$tmp" "$file"
+    touch -r "$file" "$tmp"
+    mv -f -- "$tmp" "$out"
+    rm -- "$file"
+    trap - EXIT
+  done
+else
+  echo 'warning: BACKUP_AGE_RECIPIENT unset; local workspace archives are plain' >&2
+fi
+# Upgrades run the conversion alone first, so a failure stops them before the
+# release changes.
+[ "${1:-}" != --convert-only ] || exit 0
+exec /usr/bin/backup "$@"

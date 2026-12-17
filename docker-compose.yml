@@ -205,11 +205,6 @@ services:
       # In-flight LLM calls; size to the provider's requests-per-minute
       # budget. See MAX_CONCURRENCY in server.py.
       GRAPHIFY_MAX_CONCURRENCY: ${GRAPHIFY_MAX_CONCURRENCY:-3}
-      # graphify forces its ollama backend serial (a single-GPU guard,
-      # graphifyy issue #798) unless this opt-in is set — but our "ollama"
-      # endpoint is OmniRoute, not a local GPU, so parallel chunks are safe.
-      # Without this, --max-concurrency is silently ignored.
-      GRAPHIFY_OLLAMA_PARALLEL: '1'
       # Per-chunk input-token cap for semantic extraction (graphify
       # --token-budget, upstream default 60000). See TOKEN_BUDGET in server.py.
       GRAPHIFY_TOKEN_BUDGET: ${GRAPHIFY_TOKEN_BUDGET:-60000}
@@ -322,6 +317,15 @@ services:
       # of 1 silently serialized graphify's parallel semantic chunks — every
       # ~80k-token chunk is a ~320KB body. Sized to GRAPHIFY_MAX_CONCURRENCY.
       OMNIROUTE_CHAT_MAX_HEAVY_IN_FLIGHT: '10'
+      # Per-key weekly USD caps reset on the calendar week (Monday 00:00 in the
+      # zone below) instead of the router's default, the earliest provider
+      # reset or a rolling 7 days, so the reset time in docs/router.md is fixed.
+      OMNIROUTE_API_KEY_WEEKLY_WINDOW: calendar
+      OMNIROUTE_API_KEY_WEEKLY_WINDOW_TIMEZONE: UTC
+      # Keep the router's models.dev price sync off, so prices stay the ones PB
+      # sets (free Zen models at $0). An unpriced model blocks every capped key
+      # that used it.
+      MODELS_DEV_SYNC_ENABLED: '0'
       # Pre-seeds the management password on a fresh volume. The router refuses
       # a first password from a non-loopback caller (PB's web container) unless
       # it carries a one-time token printed to this log, so PB onboards by
