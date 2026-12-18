@@ -207,6 +207,8 @@ The workspace contains shallow Git clones and graphify artifacts. Losing it does
 
 Restore it only if you want to avoid the cold-start cost.
 
+The `graph_served` volume is not part of this backup and needs no restore: the next build of each project regenerates its served `graph.json`.
+
 For a `.tar.gz.age` workspace snapshot, decrypt on the host into the container's stdin. The identity stays outside the install directory and no plain tarball is written (for an older plain `.tar.gz`, replace the `age -d` command with `cat`):
 
 ```bash
@@ -319,5 +321,6 @@ If your platform already handles backups, such as Velero, pgBackRest, or managed
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Redis                        | BullMQ queues can be rebuilt. In-flight jobs may re-run.                                                                                                                                                                                                        |
 | Caddy data volume            | Caddy can re-issue certificates on startup.                                                                                                                                                                                                                     |
+| Graphify served copy         | The `graph_served` volume holds one uncompressed `graph.json` per project. The next graph build regenerates each copy from the committed `graph.json.gz`.                                                                                                       |
 | Customer Git repositories    | Source code remains in the customer GitHub organization. Project Brain stores pointers and derived context.                                                                                                                                                     |
 | Router volume subdirectories | `router-backup` keeps only the database and the volume's top-level files. It leaves out every subdirectory, today `call_logs/`, `cache/`, `logs/` and `db_backups/`: request logs, caches the router refills, and the pre-upgrade copy `omniroute-maint` keeps. |

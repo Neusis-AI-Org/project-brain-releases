@@ -137,6 +137,7 @@ services:
       # Long-lived BullMQ consumers issue mostly serial queries per job.
       PG_POOL_MAX: ${PG_POOL_MAX_WORKER:-5}
       GRAPHIFY_WORKSPACE_DIR: /workspace
+      GRAPHIFY_SERVED_DIR: /graph-served
       GRAPHIFY_SIDECAR_URL: http://graphify-sidecar:8080
       # The worker resolves the graph builder's model endpoint and passes it to
       # the sidecar, so like web it must override .env's host-loopback value
@@ -150,6 +151,7 @@ services:
       GRAPHIFY_SIDECAR_TOKEN: ${GRAPHIFY_SIDECAR_TOKEN:-}
     volumes:
       - graphify_workspace:/workspace
+      - graph_served:/graph-served
     networks:
       - default
       - graphify_internal
@@ -442,6 +444,7 @@ volumes:
   postgres_data:
   redis_data:
   graphify_workspace:
+  graph_served:
   omniroute_data:
 
 networks:
