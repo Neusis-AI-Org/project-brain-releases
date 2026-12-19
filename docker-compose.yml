@@ -84,6 +84,10 @@ services:
       # Always use Compose DNS in-container. Host-run `pnpm dev` uses the
       # loopback URL from .env instead.
       ROUTER_INTERNAL_URL: http://omniroute:20128
+      # The graph query service, over the internal graph_query network. The
+      # key is the same value graphify-mcp requires (GRAPHIFY_API_KEY there).
+      GRAPHIFY_MCP_URL: http://graphify-mcp:8080/mcp
+      GRAPHIFY_MCP_API_KEY: ${GRAPHIFY_MCP_API_KEY:-}
       SCHEDULER_ENABLED: 'false'
       # Request-scoped service — needs headroom for concurrent requests.
       PG_POOL_MAX: ${PG_POOL_MAX_WEB:-25}
@@ -92,10 +96,24 @@ services:
       # prod, and local dev hits localhost:3000 directly. The dev overlay
       # keeps this; prod customers should never expose 3000 publicly.
       - '127.0.0.1:3000:3000'
+    # Once networks is set, default must be listed or web loses Postgres and
+    # Redis. graph_query holds web and graphify-mcp only; web stays off
+    # graphify_internal (the egress proxy has no auth).
+    networks:
+      - default
+      - graph_query
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
+      # Starting web starts the graph query service. With a blank
+      # GRAPHIFY_MCP_API_KEY the service exits (78) and restarts in a loop while
+      # web runs, and graph tools answer "Graph service unavailable." until the
+      # key is set; `docker compose ps graphify-mcp` shows it. install.sh and
+      # upgrade.sh generate the key (accepted limit).
+      # No `required: false` here: it needs Compose 2.20 or later and
+      # docs/INSTALL.md states only "Compose v2".
+      graphify-mcp: { condition: service_started }
     healthcheck:
       # Use 127.0.0.1 explicitly: BusyBox wget on alpine resolves `localhost`
       # to ::1 (IPv6) but Next's standalone server binds only to IPv4 0.0.0.0.
@@ -285,6 +303,68 @@ services:
         max-size: 10m
         max-file: '5'
 
+  graphify-mcp:
+    # Read-only graph query service (graphify-mcp over Streamable HTTP). Its
+    # only caller is web, over the internal graph_query network, with a shared
+    # key. It sees the served graph copies read-only and nothing else: no
+    # workspace, no GitHub credentials, no model client, no default network,
+    # no internet, no published port.
+    image: ${IMAGE_REGISTRY:-local}/project-brain-graphify-mcp:${IMAGE_TAG:-dev}
+    build:
+      context: .
+      dockerfile: docker/graphify-mcp/Dockerfile
+    environment:
+      # Required. The entrypoint refuses to start when this is blank (graphify
+      # alone would serve with no authentication). Not enforced here with
+      # ${VAR:?} because compose evaluates that at parse time, which breaks
+      # `docker compose config` and `up` of unrelated services. install.sh,
+      # upgrade.sh and the deploy scripts generate it when missing. web reads
+      # the same value as GRAPHIFY_MCP_API_KEY.
+      GRAPHIFY_API_KEY: ${GRAPHIFY_MCP_API_KEY:-}
+      # Graphs kept in memory at once (LRU). Measured, see docs/graphify.md.
+      GRAPHIFY_MAX_CONTEXTS: ${GRAPHIFY_MAX_CONTEXTS:-2}
+      # Largest graph.json the service loads (120 MiB): the size the memory
+      # measurement shows mem_limit holds for two loaded graphs (peak x 1.25
+      # fits 2 GiB), so a bigger graph is a clean error and not a crash loop.
+      GRAPHIFY_MAX_GRAPH_BYTES: ${GRAPHIFY_MAX_GRAPH_BYTES:-125829120}
+    volumes:
+      # The served copies only, read-only. Never graphify_workspace.
+      - graph_served:/graph-served:ro
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - graph_query
+    healthcheck:
+      # A TCP connect, not HTTP: every path answers 401 without the key, and
+      # tool handlers run on the one event loop, so an HTTP probe would queue
+      # behind a slow query and restart a healthy service. The kernel accepts
+      # the connection while the loop is busy. It proves "listening", not
+      # "answering": a hung handler needs a manual restart (accepted limit).
+      test: ['CMD', 'python', '-c', 'import socket; socket.create_connection(("127.0.0.1", 8080), timeout=5).close()']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    # One process, one event loop: a slow query delays the others
+    # (docs/graphify.md). Measured peak about 1.5 GiB (two 48,000-node graphs
+    # loaded and one reloaded); limit = peak x 1.25, rounded to 2 GiB. A graph
+    # beyond the limit, or several first loads at the same moment, ends the
+    # process until it restarts (accepted limit).
+    mem_limit: 2g
+    mem_reservation: 256m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '5'
+
   omniroute:
     # OmniRoute LLM gateway sidecar (https://github.com/cheaper-inference/OmniRoute).
     # The routing path for coding agents (neusis-code etc.) and for PB's own LLM
@@ -449,4 +529,7 @@ volumes:
 
 networks:
   graphify_internal:
+    internal: true
+  # web and graphify-mcp only. Internal: no route out, no published port.
+  graph_query:
     internal: true

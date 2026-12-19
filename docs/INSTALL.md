@@ -30,6 +30,8 @@ Open inbound `80/tcp` and `443/tcp`. Keep `5432`, `6379`, `3000`, and `8080` clo
 | Production, up to 200 users         | 8 vCPU / 16 GB RAM / 250 GB SSD                           | Enough room for web, worker, database, and sidecar |
 | Heavy LLM usage                     | Production size plus 100 GB for `/var/lib/docker/volumes` | LLM cost usually exceeds VM cost                   |
 
+The graph query service has a 2 GiB memory limit. It idles at about 72 MiB and reaches about 1.5 GiB only while two very large graphs (about 48,000 nodes) are loaded. Container memory limits are ceilings, not reservations.
+
 ## Quick install
 
 ```bash
@@ -65,7 +67,7 @@ Sign in with the super-admin email you entered during setup.
 The installer creates:
 
 - `.env`, mode `0600`, with generated secrets and deployment config. Set `BACKUP_AGE_RECIPIENT` to the off-host backup key's public recipient before running the installer to encrypt backups from the first run; see [Backup and restore](BACKUP.md).
-- App services: `web`, `worker`, `graphify-sidecar`, `graphify-egress-proxy`, `postgres`, `redis`
+- App services: `web`, `worker`, `graphify-sidecar`, `graphify-egress-proxy`, `graphify-mcp`, `postgres`, `redis`
 - `caddy` for TLS termination and automatic Let's Encrypt certificates
 - `postgres-backup` for daily database backups in `./backups/postgres/`
 - `workspace-backup` for nightly workspace backups in `./backups/workspace/`
@@ -238,7 +240,7 @@ Adding **several keys for the same provider** is how you get rate-limit headroom
 
 ```text
 /admin/ai                       assistant chat (super admin)
-/projects/<slug>/settings       graph builder (any project member)
+/projects/<slug>/settings       graph builder (project members view, project admins edit)
 ```
 
 Choose a **connector** and a **model** in each place. The list is exactly the models curated on /admin/router; to use something else, add it there first. The assistant selection is stored on `platform_ai_settings`, the graph builder selection on each project's `project_graphify_settings` row; no credential is stored with them.
@@ -450,6 +452,8 @@ GRAPHIFY_EGRESS_ALLOWED_HOSTS=generativelanguage.googleapis.com,api.openai.com,a
 
 `GRAPHIFY_SIDECAR_TOKEN` is required: the worker refuses to dispatch a build without it and the sidecar rejects every request when it is unset. Generate it with `openssl rand -hex 32` and keep it distinct from `INTERNAL_SERVICE_TOKEN`.
 
+`GRAPHIFY_MCP_API_KEY` is the key web uses to call the graph query service, and the service requires it: it refuses to start with an empty key. The installer generates it, and `scripts/upgrade.sh` generates it for an older install the first time it runs. You do not set it by hand. To rotate it, put a new `openssl rand -hex 32` value in `.env` and run `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d web graphify-mcp`. Keep `.env` as plain `KEY=value` lines. Starting `web` also starts `graphify-mcp`. With an empty key, `docker compose up -d web` still succeeds and web runs, but the graph query service restarts in a loop (exit code 78) and graph tools answer "Graph service unavailable." until the key is set. Check it with `docker compose -f docker-compose.yml -f docker-compose.prod.yml ps graphify-mcp` or the service's logs.
+
 `GRAPHIFY_EGRESS_ALLOWED_HOSTS` entries must be valid hostnames; the proxy validates each one at startup and exits if any entry is malformed. Subdomain matching uses a leading dot (e.g. `.acme.com`) — wildcards like `*.acme.com` are not supported by the proxy ACL.
 
 Enterprise deployments that want to bound model traffic should do it on the router — connect only the approved gateway as a connector — rather than here.
@@ -467,15 +471,16 @@ docker compose exec graphify-sidecar python -c "import os,urllib.request; proxy=
 
 After every accepted change to a project's repo — and on a manual or scheduled rebuild — the worker hands the workspace to `graphify-sidecar`, which runs `graphify extract` to (re)build the knowledge graph.
 
-`graphify extract` is **incremental**: it keeps a SHA-256 content-hash cache in `graphify-out/cache/`, so unchanged files cost no LLM calls. Changed files are re-extracted at LLM cost, so **every commit can trigger paid LLM usage** for the files it touches. Two best-effort post-steps then regenerate the human- and assistant-facing artifacts:
+`graphify extract` is **incremental**: it keeps a SHA-256 content-hash cache in `graphify-out/cache/`, so unchanged files cost no LLM calls. Changed files are re-extracted at LLM cost, so **every commit can trigger paid LLM usage** for the files it touches. Three best-effort post-steps then regenerate the human- and assistant-facing artifacts:
 
 | Artifact                                     | Produced by             | Purpose                                            |
 | -------------------------------------------- | ----------------------- | -------------------------------------------------- |
 | `graphify-out/graph.json.gz`                 | `graphify extract`      | The extracted knowledge graph (nodes + edges), committed gzipped |
 | `graphify-out/GRAPH_REPORT.md`, `graph.html` | `graphify cluster-only` | Human-readable community report + interactive view |
 | `graphify-out/wiki/` (entry `wiki/index.md`) | `graphify export wiki`  | The assistant's primary grounding source           |
+| `graphify-out/graph-index.tsv`               | sidecar, from `graph.json` | One line per source file: top communities, most-linked files. Skipped over `GRAPHIFY_INDEX_MAX_BYTES` (256 MiB) |
 
-The post-steps are budget-gated and skipped if extraction already used its time budget; older builds may have only `GRAPH_REPORT.md` and no `wiki/`.
+The post-steps other than the file index are budget-gated and skipped if extraction already used its time budget; the index step is not time-gated (it takes seconds); older builds may have only `GRAPH_REPORT.md` and no `wiki/`, builds from before the file index have no `graph-index.tsv`, and a build whose index step hit an error or found `graph.json` over the cap writes no new one (the build still succeeds; an incremental build keeps the last one).
 
 Tuning knobs are read by the sidecar from its own service environment (set them on the `graphify-sidecar` service):
 

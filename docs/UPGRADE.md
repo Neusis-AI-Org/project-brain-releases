@@ -43,13 +43,15 @@ Replace `v1.5.0` with the version you want to install.
    APP_VERSION=v1.5.0
    ```
 
+   If `.env` has no `GRAPHIFY_MCP_API_KEY`, or it is empty, the script generates one and writes it (mode `0600` is kept). An existing key is never changed.
+
    `/api/health` reports `APP_VERSION` (pinned to the requested release tag in `.env`), alongside the Git SHA and build time baked into the running Docker image (identifying the release image, not the installation host or upgrade execution time).
 
 3. Verifies image signatures if `COSIGN_VERIFY=true` and `cosign` is installed.
-4. Pulls `migrate`, `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy` at the new tag.
+4. Pulls `migrate`, `web`, `worker`, `graphify-sidecar`, `graphify-egress-proxy`, and `graphify-mcp` at the new tag.
 5. Stops `worker`, which first finishes its active jobs, for up to 15 minutes. See [Jobs running during an upgrade](#jobs-running-during-an-upgrade).
 6. Runs the one-shot `migrate` service. If it fails, the script starts the previous worker again and exits non-zero. If it is interrupted, or the `migrate` container may still be running when Compose exits, the script leaves the worker stopped (see below).
-7. Starts `web`, `worker`, `graphify-sidecar`, and `graphify-egress-proxy`.
+7. Starts `web`, `worker`, `graphify-sidecar`, `graphify-egress-proxy`, and `graphify-mcp`.
 8. Polls `/api/health` for up to two minutes.
 9. Starts or restarts the nightly router backup, `router-backup`, when the Compose files define it (the production overlay does), and creates `./backups/omniroute` (mode 700) first if it is missing. If this step fails, the script prints a warning and the upgrade still succeeds.
 
@@ -117,7 +119,15 @@ After this, `upgrade.sh` rejects images that were not signed by the official rel
 
 Schema migrations are forward-only. If a release includes a schema-breaking migration, you cannot safely roll back by changing `IMAGE_TAG` alone.
 
-To return to an older release when no schema-breaking migration came after it, run that release's own files. In `project-brain-releases`, run `git checkout v1.4.2`, then `./scripts/upgrade.sh v1.4.2`. A newer release's files can name images that an older release never published, and the upgrade then fails at the image pull, before it stops any service. Run `git checkout main` before the next upgrade. Releases before local backup encryption write plain backups again, even with `BACKUP_AGE_RECIPIENT` set: the pre-upgrade snapshot, the nightly dumps and the workspace archives. Encrypted files already on disk stay as they are.
+To return to an older release when no schema-breaking migration came after it, run that release's own files. In `project-brain-releases`, run `git checkout v1.4.2`, then `./scripts/upgrade.sh v1.4.2`. A newer release's files can name images that an older release never published, and the upgrade then fails at the image pull, before it stops any service. Run `git checkout main` before the next upgrade. A release older than the one that introduced the graph query service does not know it, so its Compose file leaves `graphify-mcp` running as an orphan on the old network. Remove only this install's container after rolling back (the older Compose file does not list the service, so `docker compose rm` cannot name it):
+
+```bash
+project=$(docker compose -f docker-compose.yml -f docker-compose.prod.yml config | sed -n 's/^name: //p')
+docker ps -aq --filter "label=com.docker.compose.project=${project}" \
+  --filter label=com.docker.compose.service=graphify-mcp | xargs -r docker rm -f
+```
+
+Releases before local backup encryption write plain backups again, even with `BACKUP_AGE_RECIPIENT` set: the pre-upgrade snapshot, the nightly dumps and the workspace archives. Encrypted files already on disk stay as they are.
 
 Use one of these paths:
 

@@ -29,6 +29,19 @@ cd "$REPO_ROOT"
 [ -f "$BACKUP_FILE" ] || { echo "error: $BACKUP_FILE not found" >&2; exit 1; }
 [ -f .env ] || { echo "error: .env missing" >&2; exit 1; }
 
+# graphify-mcp refuses to start without its key; stop before the database is dropped.
+# This reads the .env text, not the value Compose passes: a hand-edited empty value
+# with an inline comment, or an empty GRAPHIFY_MCP_API_KEY exported in the shell,
+# passes. The restore then completes and web runs, and the graph query service
+# restarts until the key is set (accepted limit).
+# Only ASCII spaces count as blank here. A key of only non-ASCII spaces (such
+# as U+00A0) passes, the entrypoint refuses it, and graphify-mcp restarts while
+# web runs; keys are generated as hex (accepted limit).
+if [ -z "$(sed -n 's/^GRAPHIFY_MCP_API_KEY=//p' .env | tail -n 1 | tr -d "[:space:]\"'")" ]; then
+  echo "error: GRAPHIFY_MCP_API_KEY is empty or missing in .env. Set it to the output of: openssl rand -hex 32" >&2
+  exit 1
+fi
+
 case "$BACKUP_FILE" in
   *.sql.gz.age)
     [ -f "${RESTORE_AGE_IDENTITY:-}" ] || { echo 'error: RESTORE_AGE_IDENTITY must name an identity file' >&2; exit 1; }
@@ -71,7 +84,7 @@ echo "==> [4/5] Running migrations (in case backup pre-dates current schema)"
 docker compose "${COMPOSE_ARGS[@]}" run --rm migrate
 
 echo "==> [5/5] Starting web + worker + sidecar"
-docker compose "${COMPOSE_ARGS[@]}" up -d web worker graphify-sidecar graphify-egress-proxy
+docker compose "${COMPOSE_ARGS[@]}" up -d web worker graphify-sidecar graphify-egress-proxy graphify-mcp
 
 echo "==> Waiting for readiness (120s budget)"
 deadline=$(( $(date +%s) + 120 ))

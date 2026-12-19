@@ -24,7 +24,7 @@ A restore must reuse these production values:
 | `AUTH_AZURE_AD_*`, `AUTH_GOOGLE_*`                                | The sign-in apps.                                                                               |
 | `AUTH_ALLOWED_*`                                                  | Who may sign in.                                                                                |
 
-`AUTH_SECRET`, `INTERNAL_SERVICE_TOKEN`, `GRAPHIFY_SIDECAR_TOKEN`, and `POSTGRES_PASSWORD` can be new. A new `AUTH_SECRET` signs everyone out.
+`AUTH_SECRET`, `INTERNAL_SERVICE_TOKEN`, `GRAPHIFY_SIDECAR_TOKEN`, `GRAPHIFY_MCP_API_KEY`, and `POSTGRES_PASSWORD` can be new. A new `AUTH_SECRET` signs everyone out. `GRAPHIFY_MCP_API_KEY` can be a new value (`openssl rand -hex 32`) but must be set in `.env`: the graph query service refuses to start without it, and `scripts/restore.sh` stops if it is empty.
 
 ## Backup sidecars
 

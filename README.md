@@ -40,4 +40,5 @@ ghcr.io/neusis-ai-org/project-brain-worker
 ghcr.io/neusis-ai-org/project-brain-migrate
 ghcr.io/neusis-ai-org/project-brain-graphify-sidecar
 ghcr.io/neusis-ai-org/project-brain-graphify-egress-proxy
+ghcr.io/neusis-ai-org/project-brain-graphify-mcp
 ```

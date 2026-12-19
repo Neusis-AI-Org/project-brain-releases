@@ -71,6 +71,7 @@ BRAIN_MASTER_KEY=$(openssl rand -base64 32)
 AUTH_SECRET=$(openssl rand -base64 32)
 INTERNAL_SERVICE_TOKEN=$(openssl rand -hex 32)
 GRAPHIFY_SIDECAR_TOKEN=$(openssl rand -hex 32)
+GRAPHIFY_MCP_API_KEY=$(openssl rand -hex 32)
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 ROUTER_INITIAL_PASSWORD=$(openssl rand -hex 32)
 
@@ -107,6 +108,10 @@ KMS_PROVIDER=local
 # calls into the sidecar's HTTP API; the worker refuses to start without it.
 GRAPHIFY_SIDECAR_TOKEN=$GRAPHIFY_SIDECAR_TOKEN
 GRAPHIFY_EGRESS_ALLOWED_HOSTS=generativelanguage.googleapis.com,api.openai.com,api.anthropic.com
+
+# Shared by web and the graph query service (graphify-mcp), which refuses to
+# start without it. Generated here; upgrade.sh generates it for older installs.
+GRAPHIFY_MCP_API_KEY=$GRAPHIFY_MCP_API_KEY
 
 # --- LLM router (OmniRoute sidecar) ---------------------------------------
 # Management password the router starts with on a fresh volume. Project Brain

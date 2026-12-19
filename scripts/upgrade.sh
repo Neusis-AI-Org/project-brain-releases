@@ -12,7 +12,8 @@
 #      snapshot specifically. After a good dump, prunes snapshots older than
 #      30 days while always keeping the newest 3.
 #   2. Pins IMAGE_TAG and APP_VERSION to the new tag in .env, so /api/health
-#      reports the release that runs.
+#      reports the release that runs. Generates GRAPHIFY_MCP_API_KEY when it
+#      is missing or blank (an existing key is never changed).
 #   3. Optionally verifies the new images with cosign (set COSIGN_VERIFY=true
 #      in .env to enable; requires the cosign binary on the host).
 #   4. Pulls the requested tag for migrate + web + worker + graphify services.
@@ -175,6 +176,16 @@ remove_env_keys() {
   env_tmp=''
 }
 
+# A new random key: openssl when present, else Python's secrets. Printed to
+# stdout only, for the caller to store.
+new_hex_key() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 32
+  else
+    python3 -c 'import secrets; print(secrets.token_hex(32))'
+  fi
+}
+
 backup_pre_upgrade
 
 if [ "$(sed -n 's/^BACKUP_KEEP_MONTHS=//p' .env | tail -n 1)" = 6 ]; then
@@ -263,6 +274,28 @@ remove_env_keys GIT_SHA BUILD_TIME
 export IMAGE_TAG="$NEW_TAG"
 export APP_VERSION="$NEW_TAG"
 
+# The graph query service refuses to start without its key. Generated once;
+# an existing non-blank key is never changed.
+# Only ASCII spaces count as blank here. A key of only non-ASCII spaces (such
+# as U+00A0) passes, the entrypoint refuses it, and graphify-mcp restarts while
+# web runs; keys are generated as hex (accepted limit).
+if [ -z "$(sed -n 's/^GRAPHIFY_MCP_API_KEY=//p' .env | tail -n 1 | tr -d "[:space:]\"'")" ]; then
+  echo "==> Generating GRAPHIFY_MCP_API_KEY (graph query service key)"
+  # A quoted-empty value ("" or '') counts as blank (compose reads it as empty),
+  # and upsert_env replaces it (its pattern is `^key=.*`). An
+  # `export GRAPHIFY_MCP_API_KEY=` line is not matched; a plain line is then
+  # appended and, being later, wins when .env is parsed or sourced. That only
+  # rotates the internal key web and graphify-mcp both read from this .env
+  # (accepted limit).
+  graphify_mcp_key="$(new_hex_key)"
+  upsert_env GRAPHIFY_MCP_API_KEY "$graphify_mcp_key"
+  # .env was sourced with set -a above, so a blank GRAPHIFY_MCP_API_KEY= line
+  # is already exported as empty, and Compose prefers shell variables over the
+  # .env file. Export the new value or Compose still passes an empty one.
+  export GRAPHIFY_MCP_API_KEY="$graphify_mcp_key"
+  unset graphify_mcp_key
+fi
+
 # Cosign verification (optional). Verifies the four published images against
 # the GitHub Actions OIDC issuer. Only runs if COSIGN_VERIFY=true and cosign
 # is installed — otherwise warn and continue.
@@ -273,7 +306,7 @@ if [ "${COSIGN_VERIFY:-false}" = "true" ]; then
     echo "==> [3/9] Verifying image signatures (cosign keyless)"
     REGISTRY="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}"
     OWNER_REPO="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
-    for image in web worker migrate graphify-sidecar graphify-egress-proxy; do
+    for image in web worker migrate graphify-sidecar graphify-egress-proxy graphify-mcp; do
       signed="$(cosign verify \
         --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -292,7 +325,7 @@ if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; th
 if [ "$NEW_TAG" = latest ]; then pull_apps=true; fi
 # Check the images of the services pulled here (and the images they depend
 # on), so an unrelated uncached image does not force a pull on an offline host.
-app_services=(migrate web worker graphify-sidecar graphify-egress-proxy)
+app_services=(migrate web worker graphify-sidecar graphify-egress-proxy graphify-mcp)
 if ! docker compose "${COMPOSE_ARGS[@]}" config --images "${app_services[@]}" | while IFS= read -r image; do
   docker image inspect "$image" >/dev/null 2>&1 || exit 1
 done; then pull_apps=true; fi
@@ -300,7 +333,7 @@ if [ "$pull_apps" = true ]; then
   docker compose "${COMPOSE_ARGS[@]}" pull "${app_services[@]}"
 fi
 if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
-  for service in web worker migrate graphify-sidecar graphify-egress-proxy; do
+  for service in web worker migrate graphify-sidecar graphify-egress-proxy graphify-mcp; do
     image="$REGISTRY/project-brain-$service:$NEW_TAG"
     signed="$(cosign verify --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
     verify_pulled_image "$image" "$signed" || { echo "error: pulled image does not match signed digest: $image" >&2; exit 1; }
@@ -335,7 +368,7 @@ on_exit() {
       ;;
     migrated)
       echo "error: the migrations finished but the services did not restart; the worker is stopped." >&2
-      echo "  Start the new release with: docker compose ${COMPOSE_ARGS[*]} up -d web worker graphify-sidecar graphify-egress-proxy" >&2
+      echo "  Start the new release with: docker compose ${COMPOSE_ARGS[*]} up -d web worker graphify-sidecar graphify-egress-proxy graphify-mcp" >&2
       ;;
   esac
   exit "$rc"
@@ -383,7 +416,7 @@ fi
 phase=migrated
 
 echo "==> [7/9] Restarting web + worker + sidecar"
-docker compose "${COMPOSE_ARGS[@]}" up -d web worker graphify-sidecar graphify-egress-proxy
+docker compose "${COMPOSE_ARGS[@]}" up -d web worker graphify-sidecar graphify-egress-proxy graphify-mcp
 phase=''
 
 echo "==> [8/9] Waiting for readiness (120s budget)"

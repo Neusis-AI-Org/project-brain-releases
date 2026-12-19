@@ -43,6 +43,7 @@ IMAGES=(
   "$REGISTRY/project-brain-migrate:$TAG"
   "$REGISTRY/project-brain-graphify-sidecar:$TAG"
   "$REGISTRY/project-brain-graphify-egress-proxy:$TAG"
+  "$REGISTRY/project-brain-graphify-mcp:$TAG"
   "$REGISTRY/project-brain-postgres-backup:$TAG"
   "$REGISTRY/project-brain-workspace-backup:$TAG"
 )
@@ -80,7 +81,7 @@ Registry:  $REGISTRY
 Generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 Contents:
-  images.tar             docker save of all 7 images
+  images.tar             docker save of all 8 images
   docker-compose.yml     base stack
   docker-compose.prod.yml prod overlay (Caddy + backups)
   Caddyfile              auto-TLS reverse proxy
