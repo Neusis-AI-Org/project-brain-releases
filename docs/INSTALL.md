@@ -387,24 +387,28 @@ By default, Caddy gets a Let's Encrypt certificate with the HTTP-01 challenge. U
 
 Caddy reloads certificates when the files change. `APP_DOMAIN` must match the certificate Common Name or SAN.
 
-## Air-gapped install
+## Install without registry access
 
-On a machine with internet access:
+The host still needs outbound access to GitHub for project repositories and the GitHub App, to model providers through the router, and to connected sources such as Jira, Confluence and GitHub Issues. Caddy also needs access to Let's Encrypt for automatic TLS certificates (or configure your own certificates above). Only image registry access is unnecessary during installation.
+
+On a machine with registry access and Docker Compose 2.35.0 or newer, use a release tag that includes the backup images (replace `<tag>` below):
 
 ```bash
-./scripts/airgap-bundle.sh v1.4.2
+./scripts/airgap-bundle.sh '<tag>'
 ```
 
-Move the generated archive to the air-gapped host, then run:
+The target host can use an older Compose v2 release (including the packaged versions on Debian 13 and Ubuntu 24.04). Move the generated archive to the target host, then run:
 
 ```bash
-tar xzf project-brain-airgap-v1.4.2.tar.gz
-cd project-brain-airgap-v1.4.2
+tar xzf 'project-brain-airgap-<tag>.tar.gz'
+cd 'project-brain-airgap-<tag>'
+sha256sum -c SHA256SUMS
 docker load < images.tar
-./scripts/install.sh
+./scripts/install.sh --offline
 ```
 
-The bundle includes signed images, Compose files, install scripts, and `SHA256SUMS`.
+The bundle includes all production Compose images, Compose files, install scripts, a manifest with the bundled tag and image names, and `SHA256SUMS` for checking the transferred files. The installer uses the manifest's tag and registry, checks that every image is loaded, and does not contact image registries.
+For restores without registry access, use `./scripts/restore.sh --offline <backup-file>`; this keeps migrations and service startup local too. Keep the bundle's Compose files and images on the host.
 
 ## Logs and audit events
 

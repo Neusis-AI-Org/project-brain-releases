@@ -7,7 +7,7 @@
 #   3. Generates fresh secrets (BRAIN_MASTER_KEY, AUTH_SECRET, INTERNAL_SERVICE_TOKEN, POSTGRES_PASSWORD,
 #      ROUTER_INITIAL_PASSWORD).
 #   4. Writes .env (refusing to clobber an existing one).
-#   5. Pulls every image at the requested IMAGE_TAG.
+#   5. Pulls every image, or checks local images with --offline.
 #   6. Runs the one-shot migrate service.
 #   7. Brings up the full prod stack (base + prod overlay).
 #   8. Polls /api/health until readiness=true (5 minute budget).
@@ -19,6 +19,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
+
+offline=false
+if [ "$#" -eq 1 ] && [ "$1" = --offline ]; then
+  offline=true
+elif [ "$#" -ne 0 ]; then
+  echo "usage: $0 [--offline]" >&2
+  exit 2
+fi
 
 bold() { printf "\033[1m%s\033[0m\n" "$*"; }
 warn() { printf "\033[33m%s\033[0m\n" "$*"; }
@@ -34,7 +42,7 @@ command -v docker >/dev/null 2>&1 || fail "docker not found. Install Docker Engi
 docker compose version >/dev/null 2>&1 || fail "docker compose plugin not available."
 command -v openssl >/dev/null 2>&1 || fail "openssl not found (used to generate secrets)."
 
-if [ -f .env ]; then
+if [ -e .env ] || [ -L .env ]; then
   fail ".env already exists. Either back it up and remove it, or run docker compose directly."
 fi
 
@@ -61,8 +69,21 @@ SUPER_ADMIN_EMAIL=$(ask "Initial super-admin email (auto-promoted on first sign-
 echo
 
 bold "2/2 Image source"
-IMAGE_REGISTRY=$(ask "Image registry" "ghcr.io/neusis-ai-org")
-IMAGE_TAG=$(ask "Image tag (e.g. v1.4.2 or latest)" "latest")
+if [ "$offline" = true ]; then
+  [ -f MANIFEST.txt ] || fail "MANIFEST.txt missing; --offline requires an install bundle."
+  IMAGE_TAG=$(sed -n 's/^Tag: *//p' MANIFEST.txt)
+  IMAGE_REGISTRY=$(sed -n 's/^Registry: *//p' MANIFEST.txt)
+  [ -n "$IMAGE_TAG" ] && [ -n "$IMAGE_REGISTRY" ] && \
+    [ "$(grep -c '^Tag: *' MANIFEST.txt)" -eq 1 ] && \
+    [ "$(grep -c '^Registry: *' MANIFEST.txt)" -eq 1 ] || fail "MANIFEST.txt has no unique tag and registry."
+  [[ "$IMAGE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] && \
+    [[ "$IMAGE_REGISTRY" =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$ ]] || fail "MANIFEST.txt has an invalid tag or registry."
+  bold "Using bundle images: $IMAGE_REGISTRY:$IMAGE_TAG"
+else
+  IMAGE_REGISTRY=$(ask "Image registry" "ghcr.io/neusis-ai-org")
+  IMAGE_TAG=$(ask "Image tag (release tag or latest)" "latest")
+fi
+export IMAGE_REGISTRY IMAGE_TAG
 echo
 
 # --- Secrets generation -------------------------------------------------
@@ -182,6 +203,12 @@ APP_VERSION=$IMAGE_TAG
 COSIGN_VERIFY=false
 EOF
 chmod 600 .env
+# The offline preflight needs .env for Compose interpolation. If it cannot
+# proceed, discard only the configuration this invocation just created so a
+# missing image can be loaded and the installer safely retried.
+if [ "$offline" = true ]; then
+  trap 'rm -f .env' EXIT
+fi
 
 mkdir -p backups/postgres backups/workspace backups/omniroute
 chmod 700 backups
@@ -189,22 +216,47 @@ if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
   warn 'BACKUP_AGE_RECIPIENT is unset; local backups will be plain. Set the off-host age public key in .env.'
 fi
 
+if [ "$offline" = true ]; then
+  bold "Checking locally loaded images"
+  images=$(docker compose -f docker-compose.yml -f docker-compose.prod.yml config --images) || fail "Cannot list Compose images."
+  [ -n "$images" ] || fail "Compose returned no images."
+  missing=()
+  while IFS= read -r image; do
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      missing+=("$image")
+    fi
+  done < <(printf '%s\n' "$images" | sort -u)
+  if [ "${#missing[@]}" -gt 0 ]; then
+    printf 'error: missing local images:\n' >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+  trap - EXIT
+fi
+
 # --- Compose up ---------------------------------------------------------
-bold "Pulling images ($IMAGE_REGISTRY:$IMAGE_TAG)"
-docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+if [ "$offline" = true ]; then
+  run_pull=(--pull never)
+  up_pull=(--pull never --no-build)
+else
+  bold "Pulling images ($IMAGE_REGISTRY:$IMAGE_TAG)"
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+  run_pull=()
+  up_pull=()
+fi
 
 bold "Running migrations"
-docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm migrate
+docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm "${run_pull[@]}" migrate
 
 bold "Starting the stack"
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d "${up_pull[@]}"
 
 # --- Readiness ----------------------------------------------------------
 bold "Waiting for readiness (5 minute budget)"
 deadline=$(( $(date +%s) + 300 ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   body="$(docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T web wget -qO- http://127.0.0.1:3000/api/health 2>/dev/null || true)"
-  if echo "$body" | grep -q '"readiness":true'; then
+  if grep -q '"readiness":true' <<< "$body"; then
     echo
     bold "Project Brain is up."
     echo "  URL:           $APP_URL"

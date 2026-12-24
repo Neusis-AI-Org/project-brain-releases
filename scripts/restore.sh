@@ -2,7 +2,7 @@
 # Project Brain — restore Postgres from a compressed backup.
 #
 # Usage:
-#   RESTORE_AGE_IDENTITY=/path/to/key scripts/restore.sh ./backups/postgres/projectbrain-20260429-030000.sql.gz.age
+#   RESTORE_AGE_IDENTITY=/path/to/key scripts/restore.sh [--offline] ./backups/postgres/projectbrain-20260429-030000.sql.gz.age
 #
 # What it does:
 #   1. Confirms the backup file exists and looks like a gzipped SQL dump.
@@ -16,8 +16,13 @@
 # proceeding unless RESTORE_ASSUME_YES=true is set.
 set -euo pipefail
 
+offline=false
+if [ "${1:-}" = --offline ]; then
+  offline=true
+  shift
+fi
 if [ $# -ne 1 ]; then
-  echo "usage: $0 <backup-file.sql.gz[.age]> (set RESTORE_AGE_IDENTITY for .age)" >&2
+  echo "usage: $0 [--offline] <backup-file.sql.gz[.age]> (set RESTORE_AGE_IDENTITY for .age)" >&2
   exit 2
 fi
 
@@ -62,6 +67,31 @@ COMPOSE_ARGS=(-f docker-compose.yml)
 if [ -f docker-compose.prod.yml ]; then
   COMPOSE_ARGS+=(-f docker-compose.prod.yml)
 fi
+# An explicit offline restore must not fetch a missing migration image.
+RUN_PULL=()
+UP_PULL=()
+if [ "$offline" = true ]; then
+  RUN_PULL=(--pull never)
+  UP_PULL=(--pull never --no-build)
+  # Compose includes dependencies of these services (migrate, postgres, redis,
+  # and the sidecar's proxy), without requiring unrelated prod sidecars.
+  images=$(docker compose "${COMPOSE_ARGS[@]}" config --images \
+    migrate web worker graphify-sidecar graphify-egress-proxy graphify-mcp) || {
+    echo 'error: cannot list Compose images for offline restore' >&2; exit 1;
+  }
+  [ -n "$images" ] || { echo 'error: Compose returned no images for offline restore' >&2; exit 1; }
+  missing=()
+  while IFS= read -r image; do
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      missing+=("$image")
+    fi
+  done < <(printf '%s\n' "$images" | sort -u)
+  if [ "${#missing[@]}" -gt 0 ]; then
+    printf 'error: missing local images for offline restore:\n' >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
+fi
 
 if [ "${RESTORE_ASSUME_YES:-false}" != "true" ]; then
   echo "About to RESTORE $BACKUP_FILE into the running database."
@@ -81,16 +111,16 @@ echo "==> [3/5] Restoring from $BACKUP_FILE"
 backup_stream | docker compose "${COMPOSE_ARGS[@]}" exec -T postgres psql -U brain -d projectbrain >/dev/null
 
 echo "==> [4/5] Running migrations (in case backup pre-dates current schema)"
-docker compose "${COMPOSE_ARGS[@]}" run --rm migrate
+docker compose "${COMPOSE_ARGS[@]}" run --rm "${RUN_PULL[@]}" migrate
 
 echo "==> [5/5] Starting web + worker + sidecar"
-docker compose "${COMPOSE_ARGS[@]}" up -d web worker graphify-sidecar graphify-egress-proxy graphify-mcp
+docker compose "${COMPOSE_ARGS[@]}" up -d "${UP_PULL[@]}" web worker graphify-sidecar graphify-egress-proxy graphify-mcp
 
 echo "==> Waiting for readiness (120s budget)"
 deadline=$(( $(date +%s) + 120 ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   body="$(docker compose "${COMPOSE_ARGS[@]}" exec -T web wget -qO- http://127.0.0.1:3000/api/health 2>/dev/null || true)"
-  if echo "$body" | grep -q '"readiness":true'; then
+  if grep -q '"readiness":true' <<< "$body"; then
     echo "==> Restore complete. App is up."
     exit 0
   fi

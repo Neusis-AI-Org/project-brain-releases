@@ -119,7 +119,7 @@ After this, `upgrade.sh` rejects images that were not signed by the official rel
 
 Schema migrations are forward-only. If a release includes a schema-breaking migration, you cannot safely roll back by changing `IMAGE_TAG` alone.
 
-To return to an older release when no schema-breaking migration came after it, run that release's own files. In `project-brain-releases`, run `git checkout v1.4.2`, then `./scripts/upgrade.sh v1.4.2`. A newer release's files can name images that an older release never published, and the upgrade then fails at the image pull, before it stops any service. Run `git checkout main` before the next upgrade. A release older than the one that introduced the graph query service does not know it, so its Compose file leaves `graphify-mcp` running as an orphan on the old network. Remove only this install's container after rolling back (the older Compose file does not list the service, so `docker compose rm` cannot name it):
+To return to an older release when no schema-breaking migration came after it, run that release's own files. In `project-brain-releases`, run `git checkout <previous-tag>`, then `./scripts/upgrade.sh <previous-tag>` (replace the placeholder with an existing release tag). A newer release's files can name images that an older release never published, and the upgrade then fails at the image pull, before it stops any service. Run `git checkout main` before the next upgrade. A release older than the one that introduced the graph query service does not know it, so its Compose file leaves `graphify-mcp` running as an orphan on the old network. Remove only this install's container after rolling back (the older Compose file does not list the service, so `docker compose rm` cannot name it):
 
 ```bash
 project=$(docker compose -f docker-compose.yml -f docker-compose.prod.yml config | sed -n 's/^name: //p')
@@ -139,7 +139,7 @@ Use one of these paths:
 To restore from the pre-upgrade snapshot, run these commands from your current checkout. The `scripts/restore.sh` of a release before local backup encryption cannot read an `.age` snapshot.
 
 ```bash
-sed -i -e 's|^IMAGE_TAG=.*|IMAGE_TAG=v1.4.2|' -e 's|^APP_VERSION=.*|APP_VERSION=v1.4.2|' .env
+sed -i -e 's|^IMAGE_TAG=.*|IMAGE_TAG=<previous-tag>|' -e 's|^APP_VERSION=.*|APP_VERSION=<previous-tag>|' .env
 RESTORE_AGE_IDENTITY=/path/to/projectbrain-backup.key ./scripts/restore.sh ./backups/postgres/projectbrain-pre-upgrade-<timestamp>.sql.gz.age
 ```
 

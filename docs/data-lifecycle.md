@@ -66,8 +66,8 @@ days, so a credential rotation or a reinstall can be recovered. It removes the
 project's sources on the disconnected connection but leaves its files and brain
 repository in place. During that time the remaining sources stop syncing and
 the graph stops building. After 30 days the project is purged with the same
-cleanup as a manual delete, including the served graph copy. Its GitHub repository is still left in place. Naming
-the brain repository in the scheduled purge audit entry is planned.
+cleanup as a manual delete, including the served graph copy. Its GitHub repository is still left in place. The
+scheduled purge audit entry records the brain repository's name.
 
 **Planned.** The erasure policy will anonymise the `users` row in place,
 replacing the name and email with placeholders and recording when it happened.

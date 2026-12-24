@@ -18,7 +18,7 @@ cd project-brain-releases
 The installer asks for your domain, a Let's Encrypt contact email, the initial
 super-admin email, the image registry, and the image tag. LLM providers are
 connected in the router at `/admin/router` after install. Use `latest` for the
-current stable release or pin a specific version such as `v1.4.2`.
+current stable release or pin a specific release tag.
 
 ## Upgrade
 
@@ -27,8 +27,8 @@ current stable release or pin a specific version such as `v1.4.2`.
 ```
 
 See `docs/INSTALL.md`, `docs/UPGRADE.md`, `docs/BACKUP.md`, and
-`docs/data-lifecycle.md` for operator instructions, including air-gapped
-install bundles.
+`docs/data-lifecycle.md` for operator instructions, including installs without
+image registry access.
 
 ## Images
 
