@@ -88,9 +88,9 @@ If the script ends after it has stopped the worker, from an error, Ctrl-C or a d
 
 If it is interrupted during the migrations, or Compose exits while the `migrate` container may still be running, the script does not start the previous worker, because the migrations may still be applying. Wait until `docker compose ps -a --status running migrate` (with the same `-f` files) lists nothing, then run the upgrade again.
 
-## If the script stops while reading `.env`
+## If web and worker run without the LLM key
 
-`install.sh` from v0.1.0 or earlier wrote the LLM API key on its own line in `.env`, below an empty `GOOGLE_GENERATIVE_AI_API_KEY=`, `ANTHROPIC_API_KEY=` or `OPENAI_API_KEY=` line. On such an install, web and worker run without the key, and `upgrade.sh` stops with `command not found` before it changes anything.
+`install.sh` from v0.1.0 or earlier wrote the LLM API key on its own line in `.env`, below an empty `GOOGLE_GENERATIVE_AI_API_KEY=`, `ANTHROPIC_API_KEY=` or `OPENAI_API_KEY=` line. On such an install, web and worker run without the key. Older upgrade scripts stopped there with `command not found`; `upgrade.sh` now reads only the settings it needs from `.env`, so it carries on, and web and worker still run without the key.
 
 Move the key back onto its line, for example `OPENAI_API_KEY=<your key>`, with no line of its own left behind, then run the upgrade again. The upgrade recreates web and worker, so they get the key.
 

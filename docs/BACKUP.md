@@ -171,11 +171,11 @@ Replace `/opt/project-brain` with your install directory.
 
 ## Restore the database
 
-Use `scripts/restore.sh` for database restores. It stops app services, rebuilds the database, restores the dump, runs migrations defensively, and starts the app again.
+Use `scripts/restore.sh` for database restores. After confirmation it decrypts and decompresses the whole dump into an unlinked temporary file, before it stops services or changes Postgres or Redis. A dump that fails to decrypt or decompress, or that does not fit the temporary filesystem, stops with the installation unchanged. It then stops web, worker, the graphify sidecar and, with the production overlay, `postgres-backup`. It force-drops and recreates the database even when another session is connected, clears only BullMQ's `bull:*` keys in Redis, then restores the staged dump in a single transaction that stops on the first SQL error. After a successful restore it runs migrations defensively, starts the app and resumes `postgres-backup`. The worker recreates scheduled sync jobs when it starts; jobs queued before the restore do not run against the restored database.
 
 The server's `.env` must hold the production values listed in [Keep the key and `.env` off the server](#keep-the-key-and-env-off-the-server).
 
-Copy the encrypted dump to the server and supply an identity at restore time (for example, from a temporary protected mount). Do not store the identity in the install directory or `.env`. The restore decrypts in a pipe without writing a plain dump:
+Copy the encrypted dump to the server and supply an identity at restore time (for example, from a temporary protected mount). Do not store the identity in the install directory or `.env`. The restore stages the decrypted SQL in an unlinked private temporary file, so a killed restore leaves no named plaintext dump, and loads that staged copy only after the stream has finished. Ensure the host's temporary filesystem has room for the uncompressed dump and is protected appropriately:
 
 ```bash
 RESTORE_AGE_IDENTITY=/path/to/projectbrain-backup.key ./scripts/restore.sh ./backups/postgres/daily/projectbrain-20260429.sql.gz.age
@@ -197,6 +197,7 @@ RESTORE_ASSUME_YES=true ./scripts/restore.sh ./backups/postgres/daily/projectbra
 
 :::warning
 Restores are in-place and destructive. The current database is dropped and recreated.
+If staging fails, the script exits and nothing was changed. If the load fails, the script exits before migrations or startup. The database may be empty or partly restored, the app services are stopped, and restore again from a good backup.
 :::
 
 Expected downtime is 1-5 minutes for small instances and longer for large dumps.

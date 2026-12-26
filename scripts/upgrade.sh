@@ -64,16 +64,58 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
-# Read .env into the environment so we can branch on COSIGN_VERIFY etc.
-# Only export what we need; this file is shell-safe (no spaces in values).
+# Read required configuration values from .env without sourcing or executing the file.
+# The .env file is treated as data, preventing arbitrary command execution (such as custom TLS directives).
 pre_upgrade_days_set="${PRE_UPGRADE_BACKUP_KEEP_DAYS+x}"
 pre_upgrade_count_set="${PRE_UPGRADE_BACKUP_KEEP_COUNT+x}"
 pre_upgrade_days_value="${PRE_UPGRADE_BACKUP_KEEP_DAYS-}"
 pre_upgrade_count_value="${PRE_UPGRADE_BACKUP_KEEP_COUNT-}"
-set -a
-# shellcheck disable=SC1091
-. ./.env
-set +a
+
+parse_env_var() {
+  local key="$1"
+  local line val
+  # An unreadable .env reads as absent keys, but Compose reads .env before defaults (accepted limit).
+  # A key name at the start of a line inside a multiline quoted value would count (accepted limit).
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" .env 2>/dev/null | tail -n 1)" || true
+  if [ -z "$line" ]; then
+    return 1
+  fi
+  val="${line#*=}"
+  if [[ "$val" == \"* ]]; then
+    # A quoted value spanning lines keeps only its first line (accepted limit).
+    val="${val#\"}"
+    val="${val%%\"*}"
+  elif [[ "$val" == \'* ]]; then
+    val="${val#\'}"
+    val="${val%%\'*}"
+  else
+    val="${val%%[[:space:]]#*}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+  fi
+  val="${val%$'\r'}"
+  printf '%s\n' "$val"
+  return 0
+}
+
+if env_cv="$(parse_env_var COSIGN_VERIFY)"; then
+  COSIGN_VERIFY="$env_cv"
+  export COSIGN_VERIFY
+elif [ -z "${COSIGN_VERIFY+x}" ]; then
+  COSIGN_VERIFY="false"
+fi
+
+if env_ir="$(parse_env_var IMAGE_REGISTRY)"; then
+  IMAGE_REGISTRY="$env_ir"
+  export IMAGE_REGISTRY
+elif [ -z "${IMAGE_REGISTRY+x}" ]; then
+  IMAGE_REGISTRY="ghcr.io/neusis-ai-org"
+fi
+
+if env_bar="$(parse_env_var BACKUP_AGE_RECIPIENT)"; then
+  BACKUP_AGE_RECIPIENT="$env_bar"
+  export BACKUP_AGE_RECIPIENT
+fi
 
 PRE_UPGRADE_BACKUP_KEEP_DAYS="$pre_upgrade_days_value"
 PRE_UPGRADE_BACKUP_KEEP_COUNT="$pre_upgrade_count_value"
@@ -268,9 +310,9 @@ upsert_env IMAGE_TAG "$NEW_TAG"
 upsert_env APP_VERSION "$NEW_TAG"
 remove_env_keys GIT_SHA BUILD_TIME
 
-# Values sourced from .env are exported and take precedence over the updated
-# file during this process. Keep Compose on the newly pinned tag immediately;
-# otherwise the first upgrade attempt still pulls the previous release.
+# Compose prefers a variable exported in the caller's shell over .env, so keep
+# Compose on the newly pinned tag immediately; otherwise the first upgrade
+# attempt still pulls the previous release.
 export IMAGE_TAG="$NEW_TAG"
 export APP_VERSION="$NEW_TAG"
 
@@ -284,14 +326,13 @@ if [ -z "$(sed -n 's/^GRAPHIFY_MCP_API_KEY=//p' .env | tail -n 1 | tr -d "[:spac
   # A quoted-empty value ("" or '') counts as blank (compose reads it as empty),
   # and upsert_env replaces it (its pattern is `^key=.*`). An
   # `export GRAPHIFY_MCP_API_KEY=` line is not matched; a plain line is then
-  # appended and, being later, wins when .env is parsed or sourced. That only
+  # appended and, being later, wins when .env is parsed. That only
   # rotates the internal key web and graphify-mcp both read from this .env
   # (accepted limit).
   graphify_mcp_key="$(new_hex_key)"
   upsert_env GRAPHIFY_MCP_API_KEY "$graphify_mcp_key"
-  # .env was sourced with set -a above, so a blank GRAPHIFY_MCP_API_KEY= line
-  # is already exported as empty, and Compose prefers shell variables over the
-  # .env file. Export the new value or Compose still passes an empty one.
+  # Compose prefers a variable exported in the caller's shell over .env, so
+  # export the new value or Compose still passes an empty one.
   export GRAPHIFY_MCP_API_KEY="$graphify_mcp_key"
   unset graphify_mcp_key
 fi
