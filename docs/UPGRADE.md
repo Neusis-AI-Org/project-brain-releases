@@ -113,7 +113,7 @@ Turn on verification:
 sed -i 's|^COSIGN_VERIFY=.*|COSIGN_VERIFY=true|' .env
 ```
 
-After this, `upgrade.sh` rejects images that were not signed by the official release workflow.
+After this, when `cosign` is installed, `upgrade.sh` rejects images that were not signed by the release workflow on a version tag. If `cosign` is missing, it warns and continues without checking.
 
 ## Roll back
 

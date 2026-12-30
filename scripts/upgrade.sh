@@ -256,12 +256,17 @@ verify_pulled_image() {
   digest_id="$(docker image inspect --format '{{.Id}}' "$repo_digest")" || return 1
   [ -n "$tag_id" ] && [ "$tag_id" = "$digest_id" ]
 }
+# The signer every release image must carry: release.yml in <owner>/<repo>, run by a push of
+# a v* tag. release.yml has no manual trigger since PB#708, so a run on a branch never counts.
+cosign_identity_regexp() {
+  printf '^https://github\\.com/%s/\\.github/workflows/release\\.yml@refs/tags/v[^/]+$' "$1"
+}
 if [ "${#backup_services[@]}" -gt 0 ]; then
   registry="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}"
   owner_repo="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
   if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
     for service in "${backup_services[@]}"; do
-      cosign verify --certificate-identity-regexp "^https://github\\.com/${owner_repo}/\\.github/workflows/release\\.yml@" \
+      cosign verify --certificate-identity-regexp "$(cosign_identity_regexp "$owner_repo")" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         "$registry/project-brain-$service:$NEW_TAG" >/dev/null
     done
@@ -279,7 +284,7 @@ if [ "${#backup_services[@]}" -gt 0 ]; then
   if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
     for service in "${backup_services[@]}"; do
       image="${IMAGE_REGISTRY:-ghcr.io/neusis-ai-org}/project-brain-$service:$NEW_TAG"
-      signed="$(cosign verify --certificate-identity-regexp "^https://github\\.com/${owner_repo}/\\.github/workflows/release\\.yml@" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
+      signed="$(cosign verify --certificate-identity-regexp "$(cosign_identity_regexp "$owner_repo")" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
       verify_pulled_image "$image" "$signed" || { echo "error: pulled image does not match signed digest: $image" >&2; exit 1; }
     done
   fi
@@ -349,7 +354,7 @@ if [ "${COSIGN_VERIFY:-false}" = "true" ]; then
     OWNER_REPO="${COSIGN_OIDC_REPO:-Neusis-AI-Org/project-brain}"
     for image in web worker migrate graphify-sidecar graphify-egress-proxy graphify-mcp; do
       signed="$(cosign verify \
-        --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" \
+        --certificate-identity-regexp "$(cosign_identity_regexp "$OWNER_REPO")" \
         --certificate-oidc-issuer https://token.actions.githubusercontent.com \
         "$REGISTRY/project-brain-$image:$NEW_TAG")"
       [ -n "$signed" ] || { echo "error: missing signed digest for $image" >&2; exit 1; }
@@ -376,7 +381,7 @@ fi
 if [ "${COSIGN_VERIFY:-false}" = true ] && command -v cosign >/dev/null 2>&1; then
   for service in web worker migrate graphify-sidecar graphify-egress-proxy graphify-mcp; do
     image="$REGISTRY/project-brain-$service:$NEW_TAG"
-    signed="$(cosign verify --certificate-identity-regexp "^https://github\\.com/${OWNER_REPO}/\\.github/workflows/release\\.yml@" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
+    signed="$(cosign verify --certificate-identity-regexp "$(cosign_identity_regexp "$OWNER_REPO")" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image")"
     verify_pulled_image "$image" "$signed" || { echo "error: pulled image does not match signed digest: $image" >&2; exit 1; }
   done
 fi
