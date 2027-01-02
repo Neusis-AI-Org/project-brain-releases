@@ -289,7 +289,7 @@ Project Brain registers its GitHub App through GitHub's manifest flow — you do
 1. Open `/admin/integrations` and locate the **GitHub** card.
 2. Type your GitHub org slug into the input (e.g. `acme-corp`) and click **Configure App**. Leave blank to register under your personal account.
 3. GitHub asks you to confirm the App name and permissions, then redirects back to Project Brain. The server exchanges the one-time `code` for the App's id, slug, client id/secret, webhook secret, and PEM private key — all encrypted and persisted.
-4. The card now shows "app registered." Click **Install on org** to attach the App to the org whose repos Project Brain should access. GitHub redirects you back to `/api/github/setup` and the installation id is captured automatically.
+4. The card now shows "app registered." Start **Install on org** from the card button and finish within 10 minutes to attach the App to the org whose repos Project Brain should access. GitHub redirects you back to `/api/github/setup`, verifies the signed state and session cookie, and persists the installation id after checking it with GitHub. Changing the App's repository access on GitHub later is fine.
 
 The manifest declares:
 
@@ -315,7 +315,7 @@ GitHub does not let you transfer App ownership. To move the App from your person
 
 **Switching the installation target**
 
-You can install one App on a different org without re-registering: click **Reconnect** on the card. GitHub redirects to the manage page for the current installation; from there you can uninstall and then reinstall on a different account via the same button. Note that today Project Brain tracks one installation per deployment — switching targets replaces, it doesn't add.
+You can install one App on a different org without re-registering: click **Reconnect** on the card and finish within 10 minutes (it starts from the card button just like **Install on org**). GitHub redirects to the manage page for the current installation; from there you can uninstall and then reinstall on a different account via the same button. Note that today Project Brain tracks one installation per deployment — switching targets replaces, it doesn't add.
 
 ### Atlassian
 
@@ -493,6 +493,7 @@ GRAPHIFY_TIMEOUT_S=1800              # overall extraction budget (default 30 min
 GRAPHIFY_CLUSTER_ONLY_TIMEOUT_S=900  # community naming + GRAPH_REPORT.md + graph.html (one model call per community)
 GRAPHIFY_WIKI_TIMEOUT_S=120          # wiki export
 GRAPHIFY_MAX_OUTPUT_TOKENS=32768     # per-call output token cap
+GRAPHIFY_VIZ_NODE_LIMIT=100000       # graph.html: every node up to this many, one node per community above it
 ```
 
 ### Forcing a full or fresh rebuild
